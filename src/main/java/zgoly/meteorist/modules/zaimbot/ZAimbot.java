@@ -1,5 +1,6 @@
 package zgoly.meteorist.modules.zaimbot;
 
+import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.gui.GuiTheme;
@@ -10,6 +11,7 @@ import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WMinus;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
 import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.systems.friends.Friend;
 import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.combat.BowAimbot;
@@ -21,16 +23,17 @@ import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.PacketCodec;
+import net.minecraft.network.protocol.common.custom.CustomPayload;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
-import net.minecraft.world.entity.AgeableMob;
-import net.minecraft.world.entity.Entity;
-import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.EntityTypes;
-import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.OwnableEntity;
+import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.animal.frog.Frog;
 import net.minecraft.world.entity.animal.parrot.Parrot;
 import net.minecraft.world.entity.animal.wolf.Wolf;
@@ -42,17 +45,17 @@ import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.SwordItem;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import zgoly.meteorist.Meteorist;
 import zgoly.meteorist.utils.config.MeteoristConfigManager;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Objects;
-import java.util.Random;
-import java.util.Set;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static meteordevelopment.meteorclient.gui.renderer.GuiRenderer.COPY;
 import static zgoly.meteorist.utils.MeteoristUtils.calculateFov;
@@ -60,322 +63,228 @@ import static zgoly.meteorist.utils.MeteoristUtils.calculateFov;
 public class ZAimbot extends Module {
     private final SettingGroup sgFilter = settings.createGroup("Filter");
     private final SettingGroup sgAim = settings.createGroup("Aim");
+    private final SettingGroup sgTeam = settings.createGroup("Team & ESP");
     private final SettingGroup sgTargeting = settings.createGroup("Targeting");
     private final SettingGroup sgRandomization = settings.createGroup("Randomization");
 
+    public enum EspMode { Cube, Diamond, Beacon }
+
     // ===== Filter (без изменений) =====
     private final Setting<Set<EntityType<?>>> entities = sgFilter.add(new EntityTypeListSetting.Builder()
-            .name("entities")
-            .description("Entities to aim at.")
-            .onlyAttackable()
-            .defaultValue(EntityTypes.PLAYER)
-            .build()
+            .name("entities").description("Entities to aim at.").onlyAttackable().defaultValue(EntityTypes.PLAYER).build()
     );
     private final Setting<Double> range = sgFilter.add(new DoubleSetting.Builder()
-            .name("range")
-            .description("The maximum range the entity can be to aim at it.")
-            .defaultValue(4.5)
-            .min(0)
-            .sliderMax(6)
-            .build()
+            .name("range").description("The maximum range the entity can be to aim at it.").defaultValue(4.5).min(0).sliderMax(6).build()
     );
     private final Setting<EntityAgeTest> passiveMobAgeFilter = sgFilter.add(new EnumSetting.Builder<EntityAgeTest>()
-            .name("passive-mob-age-filter")
-            .description("Determines the age of passive mobs to target (animals, villagers).")
-            .defaultValue(EntityAgeTest.Adult)
-            .build()
+            .name("passive-mob-age-filter").description("Determines the age of passive mobs to target (animals, villagers).").defaultValue(EntityAgeTest.Adult).build()
     );
     private final Setting<EntityAgeTest> hostileMobAgeFilter = sgFilter.add(new EnumSetting.Builder<EntityAgeTest>()
-            .name("hostile-mob-age-filter")
-            .description("Determines the age of hostile mobs to target (zombies, piglins, hoglins, zoglins).")
-            .defaultValue(EntityAgeTest.Both)
-            .build()
+            .name("hostile-mob-age-filter").description("Determines the age of hostile mobs to target (zombies, piglins, hoglins, zoglins).").defaultValue(EntityAgeTest.Both).build()
     );
     private final Setting<Boolean> ignoreNamed = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-named")
-            .description("Whether or not to aim at mobs with a name.")
-            .defaultValue(false)
-            .build()
+            .name("ignore-named").description("Whether or not to aim at mobs with a name.").defaultValue(false).build()
     );
     private final Setting<Boolean> ignorePassive = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-passive")
-            .description("Will only aim at sometimes passive mobs if they are targeting you.")
-            .defaultValue(true)
-            .build()
+            .name("ignore-passive").description("Will only aim at sometimes passive mobs if they are targeting you.").defaultValue(true).build()
     );
     private final Setting<Boolean> ignoreTamed = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-tamed")
-            .description("Will avoid aiming at mobs you tamed.")
-            .defaultValue(false)
-            .build()
+            .name("ignore-tamed").description("Will avoid aiming at mobs you tamed.").defaultValue(false).build()
     );
     private final Setting<Boolean> ignoreCreative = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-creative")
-            .description("Will avoid aiming at players in creative mode.")
-            .defaultValue(true)
-            .build()
+            .name("ignore-creative").description("Will avoid aiming at players in creative mode.").defaultValue(true).build()
     );
     private final Setting<Boolean> ignoreFriends = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-friends")
-            .description("Will avoid aiming at players on your friends list.")
-            .defaultValue(true)
-            .build()
+            .name("ignore-friends").description("Will avoid aiming at players on your friends list.").defaultValue(true).build()
     );
     private final Setting<Boolean> ignoreShield = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-shield")
-            .description("Will avoid aiming at players who are using a shield.")
-            .defaultValue(false)
-            .build()
+            .name("ignore-shield").description("Will avoid aiming at players who are using a shield.").defaultValue(false).build()
     );
     private final Setting<Boolean> useFovRange = sgFilter.add(new BoolSetting.Builder()
-            .name("use-fov-range")
-            .description("Restrict aiming to entities within the specified FOV.")
-            .defaultValue(true)
-            .build()
+            .name("use-fov-range").description("Restrict aiming to entities within the specified FOV.").defaultValue(true).build()
     );
     private final Setting<Double> fovRange = sgFilter.add(new DoubleSetting.Builder()
-            .name("fov-range")
-            .description("Maximum Field of View (FOV) range for targeting entities.")
-            .sliderRange(0, 180)
-            .defaultValue(90)
-            .visible(useFovRange::get)
-            .build()
+            .name("fov-range").description("Maximum Field of View (FOV) range for targeting entities.").sliderRange(0, 180).defaultValue(90).visible(useFovRange::get).build()
     );
     private final Setting<Boolean> ignoreWalls = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-walls")
-            .description("Allow aiming through walls.")
-            .defaultValue(false)
-            .build()
+            .name("ignore-walls").description("Allow aiming through walls.").defaultValue(false).build()
     );
     private final Setting<SortPriority> priority = sgFilter.add(new EnumSetting.Builder<SortPriority>()
-            .name("priority")
-            .description("Sorting method to prioritize targets within range.")
-            .defaultValue(SortPriority.ClosestAngle)
-            .build()
+            .name("priority").description("Sorting method to prioritize targets within range.").defaultValue(SortPriority.ClosestAngle).build()
     );
     private final Setting<OperationMode> itemFilteringMode = sgFilter.add(new EnumSetting.Builder<OperationMode>()
-            .name("item-filtering-mode")
-            .description("Defines how held items control aimbot activation.")
-            .defaultValue(OperationMode.Blacklist)
-            .build()
+            .name("item-filtering-mode").description("Defines how held items control aimbot activation.").defaultValue(OperationMode.Blacklist).build()
     );
     private final Setting<List<Item>> itemBlacklist = sgFilter.add(new ItemListSetting.Builder()
-            .name("item-blacklist")
-            .description("Aimbot will NOT activate when holding these items.")
-            .defaultValue(Items.COBWEB)
-            .visible(() -> itemFilteringMode.get() == OperationMode.Blacklist)
-            .build()
+            .name("item-blacklist").description("Aimbot will NOT activate when holding these items.").defaultValue(Items.COBWEB).visible(() -> itemFilteringMode.get() == OperationMode.Blacklist).build()
     );
     private final Setting<List<Item>> itemWhitelist = sgFilter.add(new ItemListSetting.Builder()
-            .name("item-whitelist")
-            .description("Aimbot only activates when holding one of these items.")
-            .defaultValue(Items.BOW, Items.CROSSBOW, Items.TRIDENT)
-            .visible(() -> itemFilteringMode.get() == OperationMode.Whitelist)
-            .build()
+            .name("item-whitelist").description("Aimbot only activates when holding one of these items.").defaultValue(Items.BOW, Items.CROSSBOW, Items.TRIDENT).visible(() -> itemFilteringMode.get() == OperationMode.Whitelist).build()
     );
 
     // ===== Aim (без изменений) =====
     public final Setting<Double> targetMovementPrediction = sgAim.add(new DoubleSetting.Builder()
-            .name("target-movement-prediction")
-            .description("Amount to predict the target's movement when aiming.")
-            .min(0)
-            .sliderMax(20)
-            .defaultValue(0)
-            .build()
+            .name("target-movement-prediction").description("Amount to predict the target's movement when aiming.").min(0).sliderMax(20).defaultValue(0).build()
     );
     private final Setting<AimAxes> aimAxes = sgAim.add(new EnumSetting.Builder<AimAxes>()
-            .name("aim-axes")
-            .description("Which rotational axes to adjust when aiming.")
-            .defaultValue(AimAxes.Both)
-            .build()
+            .name("aim-axes").description("Which rotational axes to adjust when aiming.").defaultValue(AimAxes.Both).build()
     );
     private final Setting<Target> bodyTarget = sgAim.add(new EnumSetting.Builder<Target>()
-            .name("aim-target")
-            .description("Part of the target entity's body to aim at.")
-            .defaultValue(Target.Head)
-            .build()
+            .name("aim-target").description("Part of the target entity's body to aim at.").defaultValue(Target.Head).build()
     );
     private final Setting<Boolean> instantYaw = sgAim.add(new BoolSetting.Builder()
-            .name("instant-yaw")
-            .description("Aim horizontally (yaw) at the target entity instantly.")
-            .defaultValue(false)
-            .build()
+            .name("instant-yaw").description("Aim horizontally (yaw) at the target entity instantly.").defaultValue(false).build()
     );
     private final Setting<Boolean> instantPitch = sgAim.add(new BoolSetting.Builder()
-            .name("instant-pitch")
-            .description("Aim vertically (pitch) at the target entity instantly.")
-            .defaultValue(false)
-            .build()
+            .name("instant-pitch").description("Aim vertically (pitch) at the target entity instantly.").defaultValue(false).build()
     );
     private final Setting<Boolean> syncYawWithCooldown = sgAim.add(new BoolSetting.Builder()
-            .name("sync-yaw-with-cooldown")
-            .description("Synchronize yaw aim speed with attack cooldown progress.")
-            .defaultValue(false)
-            .visible(() -> !instantYaw.get())
-            .build()
+            .name("sync-yaw-with-cooldown").description("Synchronize yaw aim speed with attack cooldown progress.").defaultValue(false).visible(() -> !instantYaw.get()).build()
     );
     private final Setting<Boolean> syncPitchWithCooldown = sgAim.add(new BoolSetting.Builder()
-            .name("sync-pitch-with-cooldown")
-            .description("Synchronize pitch aim speed with attack cooldown progress.")
-            .defaultValue(false)
-            .visible(() -> !instantPitch.get())
-            .build()
+            .name("sync-pitch-with-cooldown").description("Synchronize pitch aim speed with attack cooldown progress.").defaultValue(false).visible(() -> !instantPitch.get()).build()
     );
     private final Setting<Double> speedYaw = sgAim.add(new DoubleSetting.Builder()
-            .name("speed-yaw")
-            .description("Speed at which to adjust horizontal (yaw) aim.")
-            .min(0)
-            .defaultValue(1)
-            .sliderRange(0.1, 10)
-            .visible(() -> !instantYaw.get())
-            .build()
+            .name("speed-yaw").description("Speed at which to adjust horizontal (yaw) aim.").min(0).defaultValue(1).sliderRange(0.1, 10).visible(() -> !instantYaw.get()).build()
     );
     private final Setting<Double> speedPitch = sgAim.add(new DoubleSetting.Builder()
-            .name("speed-pitch")
-            .description("Speed at which to adjust vertical (pitch) aim.")
-            .min(0)
-            .defaultValue(1)
-            .sliderRange(0.1, 10)
-            .visible(() -> !instantPitch.get())
-            .build()
+            .name("speed-pitch").description("Speed at which to adjust vertical (pitch) aim.").min(0).defaultValue(1).sliderRange(0.1, 10).visible(() -> !instantPitch.get()).build()
+    );
+
+    // ===== Team & ESP (NEW) =====
+    private final Setting<Boolean> espEnabled = sgTeam.add(new BoolSetting.Builder()
+            .name("esp").description("Enable ESP markers.").defaultValue(true).build()
+    );
+    private final Setting<EspMode> espMode = sgTeam.add(new EnumSetting.Builder<EspMode>()
+            .name("esp-mode").description("Shape of the ESP marker.").defaultValue(EspMode.Cube).build()
+    );
+    private final Setting<SettingColor> espColor = sgTeam.add(new ColorSetting.Builder()
+            .name("esp-color").description("Color for locked targets.").defaultValue(new SettingColor(255, 0, 0, 255)).build()
+    );
+    private final Setting<SettingColor> friendEspColor = sgTeam.add(new ColorSetting.Builder()
+            .name("friend-esp-color").description("Color for friends.").defaultValue(new SettingColor(0, 255, 0, 255)).build()
+    );
+    private final Setting<Double> espSize = sgTeam.add(new DoubleSetting.Builder()
+            .name("esp-size").description("Size of the ESP marker.").defaultValue(0.2).min(0.05).sliderMax(0.5).build()
+    );
+    private final Setting<Boolean> hudEnabled = sgTeam.add(new BoolSetting.Builder()
+            .name("team-hud").description("Show HUD with friend info and arrow.").defaultValue(true).build()
     );
 
     // ===== Targeting (NEW) =====
     private final Setting<Boolean> targetLock = sgTargeting.add(new BoolSetting.Builder()
-            .name("target-lock")
-            .description("Lock onto a single nearest player. Does not switch until module is toggled.")
-            .defaultValue(true)
-            .build()
-    );
-    private final Setting<Boolean> espEnabled = sgTargeting.add(new BoolSetting.Builder()
-            .name("esp")
-            .description("Show a marker above the locked target's head.")
-            .defaultValue(false)
-            .build()
-    );
-    private final Setting<SettingColor> espColor = sgTargeting.add(new ColorSetting.Builder()
-            .name("esp-color")
-            .description("Color of the ESP marker.")
-            .defaultValue(new SettingColor(255, 0, 0, 255))
-            .visible(espEnabled::get)
-            .build()
-    );
-    private final Setting<Double> espSize = sgTargeting.add(new DoubleSetting.Builder()
-            .name("esp-size")
-            .description("Size of the ESP marker.")
-            .defaultValue(0.2)
-            .min(0.05)
-            .sliderMax(0.5)
-            .visible(espEnabled::get)
-            .build()
-    );
-    private final Setting<Boolean> espBeam = sgTargeting.add(new BoolSetting.Builder()
-            .name("esp-beam")
-            .description("Draw a vertical beacon-style beam above the marker.")
-            .defaultValue(true)
-            .visible(espEnabled::get)
-            .build()
+            .name("target-lock").description("Lock onto a single nearest player.").defaultValue(true).build()
     );
     private final Setting<Double> reactionDelay = sgTargeting.add(new DoubleSetting.Builder()
-            .name("reaction-delay")
-            .description("Delay (ms) before aiming at a target that just became invisible. 0 = disabled.")
-            .defaultValue(0)
-            .min(0)
-            .sliderMax(1000)
-            .build()
+            .name("reaction-delay").description("Delay (ms) before aiming at a target that just became invisible.").defaultValue(0).min(0).sliderMax(1000).build()
     );
     private final Setting<Boolean> stopWhenInsideHitbox = sgTargeting.add(new BoolSetting.Builder()
-            .name("stop-when-inside-hitbox")
-            .description("Stop aiming once the crosshair is inside the target's hitbox. Resume when it leaves.")
-            .defaultValue(false)
-            .build()
+            .name("stop-when-inside-hitbox").description("Stop aiming once the crosshair is inside the target's hitbox.").defaultValue(false).build()
     );
 
     // ===== Randomization (NEW) =====
     private final Setting<Boolean> randomizeSpeed = sgRandomization.add(new BoolSetting.Builder()
-            .name("randomize-speed")
-            .description("Randomly vary aim speed to avoid perfect curves.")
-            .defaultValue(false)
-            .build()
+            .name("randomize-speed").description("Randomly vary aim speed to avoid perfect curves.").defaultValue(false).build()
     );
     private final Setting<Double> randomizeSpeedRange = sgRandomization.add(new DoubleSetting.Builder()
-            .name("randomize-speed-range")
-            .description("Randomization range (0.3 = +/-30%).")
-            .defaultValue(0.3)
-            .min(0.05)
-            .sliderMax(1)
-            .visible(randomizeSpeed::get)
-            .build()
+            .name("randomize-speed-range").description("Randomization range (0.3 = +/-30%).").defaultValue(0.3).min(0.05).sliderMax(1).visible(randomizeSpeed::get).build()
     );
     private final Setting<Double> randomizeInterval = sgRandomization.add(new DoubleSetting.Builder()
-            .name("randomize-interval")
-            .description("Interval (ms) to re-roll the speed multiplier.")
-            .defaultValue(500)
-            .min(50)
-            .sliderMax(2000)
-            .visible(randomizeSpeed::get)
-            .build()
+            .name("randomize-interval").description("Interval (ms) to re-roll the speed multiplier.").defaultValue(500).min(50).sliderMax(2000).visible(randomizeSpeed::get).build()
     );
     private final Setting<Boolean> nonLinearAim = sgRandomization.add(new BoolSetting.Builder()
-            .name("non-linear-aim")
-            .description("Add gaussian noise to aim, breaking perfect lines and parabolas.")
-            .defaultValue(false)
-            .build()
+            .name("non-linear-aim").description("Add gaussian noise to aim, breaking perfect lines and parabolas.").defaultValue(false).build()
     );
     private final Setting<Double> nonLinearStrength = sgRandomization.add(new DoubleSetting.Builder()
-            .name("non-linear-strength")
-            .description("Strength of the aim noise.")
-            .defaultValue(0.15)
-            .min(0.01)
-            .sliderMax(1)
-            .visible(nonLinearAim::get)
-            .build()
+            .name("non-linear-strength").description("Strength of the aim noise.").defaultValue(0.15).min(0.01).sliderMax(1).visible(nonLinearAim::get).build()
     );
 
     private final List<AimTrajectory> trajectories = new ArrayList<>();
 
     // ===== NEW state =====
+    public static final Map<UUID, TeamPayload> TEAM_CACHE = new ConcurrentHashMap<>();
+    private final List<UUID> espTargets = new ArrayList<>();
     private final Random random = new Random();
     private LivingEntity lockedTarget = null;
     private long invisibleSince = 0;
     private long lastRandomizeTime = 0;
     private double currentRandomMultiplier = 1.0;
+    private boolean lastPickPressed = false;
+    private boolean lastUsePressed = false;
+
+    static {
+        PayloadTypeRegistry.playC2S().register(TeamPayload.ID, TeamPayload.CODEC);
+        PayloadTypeRegistry.playS2C().register(TeamPayload.ID, TeamPayload.CODEC);
+        ClientPlayNetworking.registerGlobalReceiver(TeamPayload.ID, (payload, context) -> {
+            context.client().execute(() -> TEAM_CACHE.put(payload.uuid(), payload));
+        });
+    }
 
     public ZAimbot() {
         super(Meteorist.CATEGORY, "z-aimbot", "Smart aimbot that takes many settings into account when targeting.");
     }
 
-    // ===== NEW lifecycle =====
     @Override
     public void onActivate() {
         lockedTarget = null;
         invisibleSince = 0;
         lastRandomizeTime = 0;
         currentRandomMultiplier = 1.0;
+        lastPickPressed = false;
+        lastUsePressed = false;
     }
 
     @Override
     public void onDeactivate() {
         lockedTarget = null;
         invisibleSince = 0;
+        espTargets.clear();
     }
 
-    // ===== NEW tick: только выбор ближайшего игрока =====
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
 
+        // --- Target lock ---
         if (!targetLock.get()) {
             lockedTarget = null;
-            return;
+        } else if (lockedTarget == null || lockedTarget.isRemoved() || !lockedTarget.isAlive()) {
+            lockedTarget = findNearestPlayer();
         }
 
-        if (lockedTarget == null || lockedTarget.isRemoved() || !lockedTarget.isAlive()) {
-            lockedTarget = findNearestPlayer();
+        // --- MMB add friend ---
+        boolean pickPressed = mc.options.keyPickItem.isDown();
+        if (pickPressed && !lastPickPressed) {
+            if (mc.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof Player p) {
+                if (!Friends.get().isFriend(p)) {
+                    Friends.get().add(new Friend(p.getGameProfile().getName()));
+                }
+            }
+        }
+        lastPickPressed = pickPressed;
+
+        // --- RMB Sword toggle ESP ---
+        boolean usePressed = mc.options.keyUse.isDown();
+        if (usePressed && !lastUsePressed && mc.player.getMainHandItem().getItem() instanceof SwordItem) {
+            if (mc.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof Player p) {
+                if (espTargets.contains(p.getUUID())) {
+                    espTargets.remove(p.getUUID());
+                    if (lockedTarget == p) lockedTarget = null;
+                } else {
+                    espTargets.add(p.getUUID());
+                    lockedTarget = p;
+                }
+            }
+        }
+        lastUsePressed = usePressed;
+
+        // --- Send Team Payload ---
+        if (mc.player.tickCount % 40 == 0 && ClientPlayNetworking.canSend(TeamPayload.ID)) {
+            float armor = mc.player.getArmorValue();
+            ClientPlayNetworking.send(new TeamPayload(mc.player.getUUID(), mc.player.getGameProfile().getName(), mc.player.getX(), mc.player.getY(), mc.player.getZ(), mc.player.getHealth(), armor));
         }
     }
 
-    // ===== Serialization (без изменений) =====
     @Override
     public CompoundTag toTag() {
         CompoundTag tag = super.toTag();
@@ -422,70 +331,82 @@ public class ZAimbot extends Module {
                 if (index > 0) {
                     WButton moveUp = moveContainer.add(theme.button(Meteorist.ARROW_UP)).expandX().widget();
                     moveUp.tooltip = "Move trajectory up.";
-                    moveUp.action = () -> {
-                        trajectories.remove(index);
-                        trajectories.add(index - 1, trajectory);
-                        fillWidget(theme, list);
-                    };
+                    moveUp.action = () -> { trajectories.remove(index); trajectories.add(index - 1, trajectory); fillWidget(theme, list); };
                 }
                 if (index < trajectories.size() - 1) {
                     WButton moveDown = moveContainer.add(theme.button(Meteorist.ARROW_DOWN)).expandX().widget();
                     moveDown.tooltip = "Move trajectory down.";
-                    moveDown.action = () -> {
-                        trajectories.remove(index);
-                        trajectories.add(index + 1, trajectory);
-                        fillWidget(theme, list);
-                    };
+                    moveDown.action = () -> { trajectories.remove(index); trajectories.add(index + 1, trajectory); fillWidget(theme, list); };
                 }
             }
             WButton copy = controls.add(theme.button(COPY)).widget();
             copy.tooltip = "Duplicate trajectory.";
-            copy.action = () -> {
-                trajectories.add(trajectories.indexOf(trajectory), trajectory.copy());
-                fillWidget(theme, list);
-            };
+            copy.action = () -> { trajectories.add(trajectories.indexOf(trajectory), trajectory.copy()); fillWidget(theme, list); };
             WMinus remove = controls.add(theme.minus()).widget();
             remove.tooltip = "Remove trajectory.";
-            remove.action = () -> {
-                trajectories.remove(trajectory);
-                fillWidget(theme, list);
-            };
+            remove.action = () -> { trajectories.remove(trajectory); fillWidget(theme, list); };
         }
         if (!trajectories.isEmpty()) list.add(theme.horizontalSeparator()).expandX();
+        
         WContainer controls = list.add(theme.horizontalList()).expandX().widget();
         WButton add = controls.add(theme.button("Add Trajectory")).expandX().widget();
-        add.action = () -> {
-            trajectories.add(new AimTrajectory());
-            fillWidget(theme, list);
-        };
+        add.action = () -> { trajectories.add(new AimTrajectory()); fillWidget(theme, list); };
         WButton removeAll = controls.add(theme.button("Remove All Trajectories")).expandX().widget();
-        removeAll.action = () -> {
-            trajectories.clear();
-            fillWidget(theme, list);
+        removeAll.action = () -> { trajectories.clear(); fillWidget(theme, list); };
+
+        // NEW: Button to clear ESP targets
+        list.add(theme.horizontalSeparator()).expandX();
+        WContainer clearControls = list.add(theme.horizontalList()).expandX().widget();
+        WButton clearEsp = clearControls.add(theme.button("Clear ESP Targets")).expandX().widget();
+        clearEsp.action = () -> {
+            espTargets.clear();
+            lockedTarget = null;
         };
+
         MeteoristConfigManager.configManager(theme, list, this);
     }
 
-    // ===== Render3D: ESP + вся логика наводки =====
     @EventHandler
     private void onRender3D(Render3DEvent event) {
         if (mc.player == null || mc.level == null) return;
 
-        // --- ESP над залоченной целью ---
-        if (espEnabled.get() && lockedTarget != null && lockedTarget.isAlive()) {
-            renderESP(event, lockedTarget);
+        // --- Render ESP ---
+        if (espEnabled.get()) {
+            // ESP for locked targets / manually added ESP
+            for (UUID uuid : new ArrayList<>(espTargets)) {
+                Player p = mc.level.getPlayerByUUID(uuid);
+                if (p != null) {
+                    renderESP(event, p.getX(), p.getY(), p.getZ(), p.getBoundingBox().getYsize(), espColor.get());
+                } else {
+                    TeamPayload payload = TEAM_CACHE.get(uuid);
+                    if (payload != null) renderESP(event, payload.x(), payload.y(), payload.z(), 1.8, espColor.get());
+                }
+            }
+
+            // ESP for Friends (in render distance)
+            for (Player p : mc.level.players()) {
+                if (Friends.get().isFriend(p)) {
+                    renderESP(event, p.getX(), p.getY(), p.getZ(), p.getBoundingBox().getYsize(), friendEspColor.get());
+                }
+            }
+
+            // ESP for Friends (out of render distance via Meteorist Network)
+            for (TeamPayload p : TEAM_CACHE.values()) {
+                if (Friends.get().isFriend(p.name()) && mc.level.getPlayerByUUID(p.uuid()) == null) {
+                    renderESP(event, p.x(), p.y(), p.z(), 1.8, friendEspColor.get());
+                }
+            }
         }
 
+        // --- Aimbot logic ---
         Entity target = getCurrentTarget();
         if (target == null) return;
 
-        // --- Фильтр по предмету в руке ---
         Item heldItem = mc.player.getMainHandItem().getItem();
         if (itemFilteringMode.get() == OperationMode.Blacklist
                 ? itemBlacklist.get().contains(heldItem)
                 : !itemWhitelist.get().contains(heldItem)) return;
 
-        // --- time reaction при невидимой цели ---
         long now = System.currentTimeMillis();
         if (reactionDelay.get() > 0) {
             boolean visible = PlayerUtils.canSeeEntity(target);
@@ -497,16 +418,79 @@ public class ZAimbot extends Module {
             }
         }
 
-        // --- не целиться, если прицел уже внутри хитбокса ---
         if (stopWhenInsideHitbox.get() && isCrosshairInsideHitbox(target)) return;
 
-        // --- обновить рандомный множитель скорости ---
         updateRandomMultiplier();
-
         aim(mc.player, target);
     }
 
-    // ===== helpers =====
+    @EventHandler
+    private void onRender2D(Render2DEvent event) {
+        if (!hudEnabled.get() || mc.player == null) return;
+
+        int yOffset = 50;
+        for (TeamPayload p : TEAM_CACHE.values()) {
+            if (!Friends.get().isFriend(p.name())) continue;
+
+            double dist = mc.player.distanceToSqr(p.x(), p.y(), p.z());
+            if (dist < 400) continue; // Skip if within 20 blocks
+
+            String text = String.format("%s | HP: %.1f | Arm: %.0f | X: %.0f Y: %.0f Z: %.0f",
+                    p.name(), p.hp(), p.armor(), p.x(), p.y(), p.z());
+            event.renderer.text(text, 10, yOffset, 0x00FF00);
+
+            // Directional Arrow
+            double dx = p.x() - mc.player.getX();
+            double dz = p.z() - mc.player.getZ();
+            float angle = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90;
+            float relativeAngle = Mth.wrapDegrees(angle - mc.player.getYRot());
+            float rad = (float) Math.toRadians(relativeAngle);
+
+            float cx = 320;
+            float cy = yOffset + 4;
+            float size = 5;
+
+            float ex = cx + size * (float) Math.sin(rad);
+            float ey = cy - size * (float) Math.cos(rad);
+            float lx = cx + size * (float) Math.sin(rad - 2.5f);
+            float ly = cy - size * (float) Math.cos(rad - 2.5f);
+            float rx = cx + size * (float) Math.sin(rad + 2.5f);
+            float ry = cy - size * (float) Math.cos(rad + 2.5f);
+
+            event.renderer.triangle(ex, ey, lx, ly, rx, ry, 0x00FF00);
+
+            yOffset += 15;
+        }
+    }
+
+    private void renderESP(Render3DEvent event, double x, double y, double z, double height, SettingColor c) {
+        double s = espSize.get();
+        double headY = y + height + 0.5;
+
+        if (espMode.get() == EspMode.Cube) {
+            event.renderer.box(new AABB(x - s, headY - s, z - s, x + s, headY + s, z + s), c, c, ShapeMode.Both, 0);
+        } else if (espMode.get() == EspMode.Diamond) {
+            double topY = headY + s;
+            double botY = headY - s;
+            double midY = headY;
+            event.renderer.line(x - s, midY, z - s, x, topY, z, c);
+            event.renderer.line(x + s, midY, z - s, x, topY, z, c);
+            event.renderer.line(x - s, midY, z + s, x, topY, z, c);
+            event.renderer.line(x + s, midY, z + s, x, topY, z, c);
+            event.renderer.line(x - s, midY, z - s, x, botY, z, c);
+            event.renderer.line(x + s, midY, z - s, x, botY, z, c);
+            event.renderer.line(x - s, midY, z + s, x, botY, z, c);
+            event.renderer.line(x + s, midY, z + s, x, botY, z, c);
+            event.renderer.line(x - s, midY, z - s, x + s, midY, z - s, c);
+            event.renderer.line(x + s, midY, z - s, x + s, midY, z + s, c);
+            event.renderer.line(x + s, midY, z + s, x - s, midY, z + s, c);
+            event.renderer.line(x - s, midY, z + s, x - s, midY, z - s, c);
+        } else if (espMode.get() == EspMode.Beacon) {
+            AABB beam = new AABB(x - s * 0.2, headY, z - s * 0.2, x + s * 0.2, headY + 64, z + s * 0.2);
+            event.renderer.box(beam, c, c, ShapeMode.Sides, 0); // Solid filled beam
+        }
+    }
+
     private Entity getCurrentTarget() {
         if (targetLock.get()) {
             if (lockedTarget == null || lockedTarget.isRemoved() || !lockedTarget.isAlive()) {
@@ -553,26 +537,6 @@ public class ZAimbot extends Module {
         return target.getBoundingBox().clip(eye, end).isPresent();
     }
 
-    private void renderESP(Render3DEvent event, LivingEntity target) {
-        SettingColor c = espColor.get();
-        double s = espSize.get();
-        double x = target.getX();
-        double y = target.getY() + target.getEyeHeight() + 0.4;
-        double z = target.getZ();
-
-        // Куб-маркер над головой
-        AABB marker = new AABB(x - s, y - s, z - s, x + s, y + s, z + s);
-        event.renderer.box(marker, c, c, ShapeMode.Both, 0);
-
-        // Вертикальный луч (маяк)
-        if (espBeam.get()) {
-            double bw = s * 0.25;
-            AABB beam = new AABB(x - bw, y + s, z - bw, x + bw, y + s + 12, z + bw);
-            event.renderer.box(beam, c, c, ShapeMode.Lines, 0);
-        }
-    }
-
-    // ===== Filter check (без изменений) =====
     private boolean entityCheck(Entity entity) {
         if (entity == mc.player || entity == mc.getCameraEntity()) return false;
         if (!entity.isAlive()) return false;
@@ -580,11 +544,7 @@ public class ZAimbot extends Module {
         if (!PlayerUtils.isWithin(entity, range.get())) return false;
         if (!entities.get().contains(entity.getType())) return false;
         if (ignoreNamed.get() && entity.hasCustomName()) return false;
-        if (ignoreTamed.get()
-                && entity instanceof OwnableEntity ownable
-                && Objects.equals(ownable.getOwner(), mc.player)) {
-            return false;
-        }
+        if (ignoreTamed.get() && entity instanceof OwnableEntity ownable && Objects.equals(ownable.getOwner(), mc.player)) return false;
         if (ignorePassive.get() && isPassive(entity)) return false;
         if (entity instanceof Player player) {
             if (ignoreCreative.get() && player.isCreative()) return false;
@@ -592,8 +552,7 @@ public class ZAimbot extends Module {
             if (ignoreShield.get() && player.isBlocking()) return false;
         }
         if (entity instanceof LivingEntity livingEntity) {
-            if (entity instanceof Zombie || entity instanceof Piglin
-                    || entity instanceof Hoglin || entity instanceof Zoglin) {
+            if (entity instanceof Zombie || entity instanceof Piglin || entity instanceof Hoglin || entity instanceof Zoglin) {
                 return hostileMobAgeFilter.get().test(livingEntity);
             }
             if (entity instanceof AgeableMob && (!(entity instanceof Frog || entity instanceof Parrot))) {
@@ -613,7 +572,6 @@ public class ZAimbot extends Module {
         };
     }
 
-    // ===== aim() (с рандомизацией и нелинейностью) =====
     private void aim(LivingEntity player, Entity target) {
         Vec3 predictedPos = target.position().add(target.getDeltaMovement().scale(targetMovementPrediction.get()));
         float yaw = (float) Rotations.getYaw(predictedPos);
@@ -677,4 +635,25 @@ public class ZAimbot extends Module {
 
     public enum OperationMode { Blacklist, Whitelist }
     public enum AimAxes { Both, OnlyYaw, OnlyPitch }
+
+    // ===== Custom Payload for Meteorist-to-Meteorist Comms =====
+    public record TeamPayload(UUID uuid, String name, double x, double y, double z, float hp, float armor) implements CustomPayload {
+        public static final CustomPayload.Id<TeamPayload> ID = new CustomPayload.Id<>(ResourceLocation.fromNamespaceAndPath("meteorist", "team_payload"));
+        public static final PacketCodec<RegistryFriendlyByteBuf, TeamPayload> CODEC = PacketCodec.of(
+            (value, buf) -> {
+                buf.writeUUID(value.uuid);
+                buf.writeUtf(value.name);
+                buf.writeDouble(value.x);
+                buf.writeDouble(value.y);
+                buf.writeDouble(value.z);
+                buf.writeFloat(value.hp);
+                buf.writeFloat(value.armor);
+            },
+            buf -> new TeamPayload(
+                buf.readUUID(), buf.readUtf(), buf.readDouble(), buf.readDouble(), buf.readDouble(), buf.readFloat(), buf.readFloat()
+            )
+        );
+        @Override
+        public CustomPayload.Id<? extends CustomPayload> getId() { return ID; }
+    }
 }
