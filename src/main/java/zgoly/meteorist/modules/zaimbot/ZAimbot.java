@@ -1,6 +1,5 @@
 package zgoly.meteorist.modules.zaimbot;
 
-import com.mojang.authlib.GameProfile;
 import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -12,7 +11,6 @@ import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WMinus;
 import meteordevelopment.meteorclient.renderer.Renderer2D;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
-import meteordevelopment.meteorclient.renderer.text.TextRenderer;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.friends.Friend;
 import meteordevelopment.meteorclient.systems.friends.Friends;
@@ -27,18 +25,10 @@ import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.minecraft.client.multiplayer.PlayerInfo;
-import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.network.RegistryFriendlyByteBuf;
-import net.minecraft.network.codec.ByteBufCodecs;
-import net.minecraft.network.codec.StreamCodec;
-import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
-import net.minecraft.resources.Identifier;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.*;
@@ -61,7 +51,6 @@ import zgoly.meteorist.Meteorist;
 import zgoly.meteorist.utils.config.MeteoristConfigManager;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
 
 import static meteordevelopment.meteorclient.gui.renderer.GuiRenderer.COPY;
 import static zgoly.meteorist.utils.MeteoristUtils.calculateFov;
@@ -174,7 +163,7 @@ public class ZAimbot extends Module {
             .name("esp-size").description("Size of the ESP marker.").defaultValue(0.2).min(0.05).sliderMax(0.5).build()
     );
     private final Setting<Boolean> hudEnabled = sgTeam.add(new BoolSetting.Builder()
-            .name("team-hud").description("Show HUD with friend info and arrow.").defaultValue(true).build()
+            .name("team-hud").description("Show on-screen arrows pointing to friends.").defaultValue(true).build()
     );
 
     // ===== Targeting =====
@@ -207,8 +196,7 @@ public class ZAimbot extends Module {
 
     private final List<AimTrajectory> trajectories = new ArrayList<>();
 
-    // ===== NEW state =====
-    public static final Map<UUID, TeamPayload> TEAM_CACHE = new ConcurrentHashMap<>();
+    // ===== Local state (без сети) =====
     private final List<UUID> espTargets = new ArrayList<>();
     private final Random random = new Random();
     private LivingEntity lockedTarget = null;
@@ -217,14 +205,6 @@ public class ZAimbot extends Module {
     private double currentRandomMultiplier = 1.0;
     private boolean lastPickPressed = false;
     private boolean lastUsePressed = false;
-
-    static {
-        PayloadTypeRegistry.playC2S().register(TeamPayload.TYPE, TeamPayload.STREAM_CODEC);
-        PayloadTypeRegistry.playS2C().register(TeamPayload.TYPE, TeamPayload.STREAM_CODEC);
-        ClientPlayNetworking.registerGlobalReceiver(TeamPayload.TYPE, (payload, context) -> {
-            context.client().execute(() -> TEAM_CACHE.put(payload.uuid(), payload));
-        });
-    }
 
     public ZAimbot() {
         super(Meteorist.CATEGORY, "z-aimbot", "Smart aimbot that takes many settings into account when targeting.");
@@ -270,7 +250,7 @@ public class ZAimbot extends Module {
         }
         lastPickPressed = pickPressed;
 
-        // --- RMB Sword toggle ESP ---
+        // --- RMB Sword toggle local ESP target ---
         boolean usePressed = mc.options.keyUse.isDown();
         if (usePressed && !lastUsePressed && mc.player.getMainHandItem().is(ItemTags.SWORDS)) {
             if (mc.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof Player p) {
@@ -284,12 +264,6 @@ public class ZAimbot extends Module {
             }
         }
         lastUsePressed = usePressed;
-
-        // --- Send Team Payload ---
-        if (mc.player.tickCount % 40 == 0 && ClientPlayNetworking.canSend(TeamPayload.TYPE)) {
-            float armor = mc.player.getArmorValue();
-            ClientPlayNetworking.send(new TeamPayload(mc.player.getUUID(), mc.player.getGameProfile().name(), mc.player.getX(), mc.player.getY(), mc.player.getZ(), mc.player.getHealth(), armor));
-        }
     }
 
     @Override
@@ -377,26 +351,18 @@ public class ZAimbot extends Module {
         if (mc.player == null || mc.level == null) return;
 
         if (espEnabled.get()) {
+            // Локально помеченные цели (ПКМ мечом)
             for (UUID uuid : new ArrayList<>(espTargets)) {
                 Player p = mc.level.getPlayerByUUID(uuid);
                 if (p != null) {
                     renderESP(event, p.getX(), p.getY(), p.getZ(), p.getBoundingBox().getYsize(), espColor.get());
-                } else {
-                    TeamPayload payload = TEAM_CACHE.get(uuid);
-                    if (payload != null) renderESP(event, payload.x(), payload.y(), payload.z(), 1.8, espColor.get());
                 }
             }
 
+            // Все друзья, которые реально в мире
             for (Player p : mc.level.players()) {
                 if (Friends.get().isFriend(p)) {
                     renderESP(event, p.getX(), p.getY(), p.getZ(), p.getBoundingBox().getYsize(), friendEspColor.get());
-                }
-            }
-
-            for (TeamPayload p : TEAM_CACHE.values()) {
-                PlayerInfo info = mc.getConnection() != null ? mc.getConnection().getPlayerInfo(p.uuid()) : null;
-                if (info != null && Friends.get().isFriend(info) && mc.level.getPlayerByUUID(p.uuid()) == null) {
-                    renderESP(event, p.x(), p.y(), p.z(), 1.8, friendEspColor.get());
                 }
             }
         }
@@ -428,34 +394,22 @@ public class ZAimbot extends Module {
 
     @EventHandler
     private void onRender2D(Render2DEvent event) {
-        if (!hudEnabled.get() || mc.player == null) return;
+        if (!hudEnabled.get() || mc.player == null || mc.level == null) return;
 
-        TextRenderer text = TextRenderer.get();
-        int yOffset = 50;
-        for (TeamPayload p : TEAM_CACHE.values()) {
-            PlayerInfo info = mc.getConnection() != null ? mc.getConnection().getPlayerInfo(p.uuid()) : null;
-            if (info == null || !Friends.get().isFriend(info)) continue;
+        for (Player p : mc.level.players()) {
+            if (p == mc.player || !Friends.get().isFriend(p)) continue;
 
-            double dist = mc.player.distanceToSqr(p.x(), p.y(), p.z());
-            if (dist < 400) continue;
+            double dx = p.getX() - mc.player.getX();
+            double dz = p.getZ() - mc.player.getZ();
+            double distSq = dx * dx + dz * dz;
+            if (distSq < 400) continue; // не рисуем стрелку, если друг рядом (< 20 блоков)
 
-            String txt = String.format("%s | HP: %.1f | Arm: %.0f | X: %.0f Y: %.0f Z: %.0f",
-                    p.name(), p.hp(), p.armor(), p.x(), p.y(), p.z());
-
-            // В Meteor 26.3 графический контекст берётся из события рендера.
-            // Поле называется context (или drawContext, если context не сработает).
-            text.begin(event.context, 1, false, true);
-            text.render(txt, 10, yOffset, new Color(0, 255, 0), false);
-            text.end();
-
-            double dx = p.x() - mc.player.getX();
-            double dz = p.z() - mc.player.getZ();
             float angle = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90;
             float relativeAngle = Mth.wrapDegrees(angle - mc.player.getYRot());
             float rad = (float) Math.toRadians(relativeAngle);
 
             float cx = 320;
-            float cy = yOffset + 4;
+            float cy = 54;
             float size = 5;
 
             float ex = cx + size * (float) Math.sin(rad);
@@ -466,9 +420,8 @@ public class ZAimbot extends Module {
             float ry = cy - size * (float) Math.cos(rad + 2.5f);
 
             Renderer2D.COLOR.begin();
-            Renderer2D.COLOR.triangle(ex, ey, lx, ly, rx, ry, new Color(0, 255, 0));
+            Renderer2D.COLOR.triangle(ex, ey, lx, ly, rx, ry, friendEspColor.get());
             Renderer2D.COLOR.render();
-            yOffset += 15;
         }
     }
 
@@ -644,26 +597,4 @@ public class ZAimbot extends Module {
 
     public enum OperationMode { Blacklist, Whitelist }
     public enum AimAxes { Both, OnlyYaw, OnlyPitch }
-
-    // ===== Custom Payload for Meteorist-to-Meteorist Comms =====
-    public record TeamPayload(UUID uuid, String name, double x, double y, double z, float hp, float armor) implements CustomPacketPayload {
-        public static final Identifier ID = Identifier.fromNamespaceAndPath("meteorist", "team_payload");
-        public static final CustomPacketPayload.Type<TeamPayload> TYPE = new CustomPacketPayload.Type<>(ID);
-
-        public static final StreamCodec<RegistryFriendlyByteBuf, TeamPayload> STREAM_CODEC = StreamCodec.composite(
-                UUIDUtil.STREAM_CODEC, TeamPayload::uuid,
-                ByteBufCodecs.STRING_UTF8, TeamPayload::name,
-                ByteBufCodecs.DOUBLE, TeamPayload::x,
-                ByteBufCodecs.DOUBLE, TeamPayload::y,
-                ByteBufCodecs.DOUBLE, TeamPayload::z,
-                ByteBufCodecs.FLOAT, TeamPayload::hp,
-                ByteBufCodecs.FLOAT, TeamPayload::armor,
-                TeamPayload::new
-        );
-
-        @Override
-        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
-            return TYPE;
-        }
-    }
 }
