@@ -1,5 +1,6 @@
 package zgoly.meteorist.modules.zaimbot;
 
+import com.mojang.authlib.GameProfile;
 import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -9,7 +10,9 @@ import meteordevelopment.meteorclient.gui.widgets.containers.WContainer;
 import meteordevelopment.meteorclient.gui.widgets.containers.WVerticalList;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WMinus;
+import meteordevelopment.meteorclient.renderer.Renderer2D;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
+import meteordevelopment.meteorclient.renderer.text.TextRenderer;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.friends.Friend;
 import meteordevelopment.meteorclient.systems.friends.Friends;
@@ -25,13 +28,15 @@ import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.PacketCodec;
-import net.minecraft.network.protocol.common.custom.CustomPayload;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.network.packet.CustomPayload;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.util.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.animal.frog.Frog;
@@ -45,9 +50,7 @@ import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.item.SwordItem;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -69,7 +72,7 @@ public class ZAimbot extends Module {
 
     public enum EspMode { Cube, Diamond, Beacon }
 
-    // ===== Filter (без изменений) =====
+    // ===== Filter =====
     private final Setting<Set<EntityType<?>>> entities = sgFilter.add(new EntityTypeListSetting.Builder()
             .name("entities").description("Entities to aim at.").onlyAttackable().defaultValue(EntityTypes.PLAYER).build()
     );
@@ -122,7 +125,7 @@ public class ZAimbot extends Module {
             .name("item-whitelist").description("Aimbot only activates when holding one of these items.").defaultValue(Items.BOW, Items.CROSSBOW, Items.TRIDENT).visible(() -> itemFilteringMode.get() == OperationMode.Whitelist).build()
     );
 
-    // ===== Aim (без изменений) =====
+    // ===== Aim =====
     public final Setting<Double> targetMovementPrediction = sgAim.add(new DoubleSetting.Builder()
             .name("target-movement-prediction").description("Amount to predict the target's movement when aiming.").min(0).sliderMax(20).defaultValue(0).build()
     );
@@ -151,7 +154,7 @@ public class ZAimbot extends Module {
             .name("speed-pitch").description("Speed at which to adjust vertical (pitch) aim.").min(0).defaultValue(1).sliderRange(0.1, 10).visible(() -> !instantPitch.get()).build()
     );
 
-    // ===== Team & ESP (NEW) =====
+    // ===== Team & ESP =====
     private final Setting<Boolean> espEnabled = sgTeam.add(new BoolSetting.Builder()
             .name("esp").description("Enable ESP markers.").defaultValue(true).build()
     );
@@ -171,7 +174,7 @@ public class ZAimbot extends Module {
             .name("team-hud").description("Show HUD with friend info and arrow.").defaultValue(true).build()
     );
 
-    // ===== Targeting (NEW) =====
+    // ===== Targeting =====
     private final Setting<Boolean> targetLock = sgTargeting.add(new BoolSetting.Builder()
             .name("target-lock").description("Lock onto a single nearest player.").defaultValue(true).build()
     );
@@ -182,7 +185,7 @@ public class ZAimbot extends Module {
             .name("stop-when-inside-hitbox").description("Stop aiming once the crosshair is inside the target's hitbox.").defaultValue(false).build()
     );
 
-    // ===== Randomization (NEW) =====
+    // ===== Randomization =====
     private final Setting<Boolean> randomizeSpeed = sgRandomization.add(new BoolSetting.Builder()
             .name("randomize-speed").description("Randomly vary aim speed to avoid perfect curves.").defaultValue(false).build()
     );
@@ -256,8 +259,9 @@ public class ZAimbot extends Module {
         boolean pickPressed = mc.options.keyPickItem.isDown();
         if (pickPressed && !lastPickPressed) {
             if (mc.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof Player p) {
-                if (!Friends.get().isFriend(p)) {
-                    Friends.get().add(new Friend(p.getGameProfile().getName()));
+                PlayerInfo info = mc.getConnection() != null ? mc.getConnection().getPlayerInfo(p.getUUID()) : null;
+                if (info != null && !Friends.get().isFriend(info)) {
+                    Friends.get().add(new Friend(info));
                 }
             }
         }
@@ -265,7 +269,7 @@ public class ZAimbot extends Module {
 
         // --- RMB Sword toggle ESP ---
         boolean usePressed = mc.options.keyUse.isDown();
-        if (usePressed && !lastUsePressed && mc.player.getMainHandItem().getItem() instanceof SwordItem) {
+        if (usePressed && !lastUsePressed && mc.player.getMainHandItem().is(ItemTags.SWORDS)) {
             if (mc.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof Player p) {
                 if (espTargets.contains(p.getUUID())) {
                     espTargets.remove(p.getUUID());
@@ -354,7 +358,6 @@ public class ZAimbot extends Module {
         WButton removeAll = controls.add(theme.button("Remove All Trajectories")).expandX().widget();
         removeAll.action = () -> { trajectories.clear(); fillWidget(theme, list); };
 
-        // NEW: Button to clear ESP targets
         list.add(theme.horizontalSeparator()).expandX();
         WContainer clearControls = list.add(theme.horizontalList()).expandX().widget();
         WButton clearEsp = clearControls.add(theme.button("Clear ESP Targets")).expandX().widget();
@@ -370,9 +373,7 @@ public class ZAimbot extends Module {
     private void onRender3D(Render3DEvent event) {
         if (mc.player == null || mc.level == null) return;
 
-        // --- Render ESP ---
         if (espEnabled.get()) {
-            // ESP for locked targets / manually added ESP
             for (UUID uuid : new ArrayList<>(espTargets)) {
                 Player p = mc.level.getPlayerByUUID(uuid);
                 if (p != null) {
@@ -383,22 +384,20 @@ public class ZAimbot extends Module {
                 }
             }
 
-            // ESP for Friends (in render distance)
             for (Player p : mc.level.players()) {
                 if (Friends.get().isFriend(p)) {
                     renderESP(event, p.getX(), p.getY(), p.getZ(), p.getBoundingBox().getYsize(), friendEspColor.get());
                 }
             }
 
-            // ESP for Friends (out of render distance via Meteorist Network)
             for (TeamPayload p : TEAM_CACHE.values()) {
-                if (Friends.get().isFriend(p.name()) && mc.level.getPlayerByUUID(p.uuid()) == null) {
+                PlayerInfo info = mc.getConnection() != null ? mc.getConnection().getPlayerInfo(p.uuid()) : null;
+                if (info != null && Friends.get().isFriend(info) && mc.level.getPlayerByUUID(p.uuid()) == null) {
                     renderESP(event, p.x(), p.y(), p.z(), 1.8, friendEspColor.get());
                 }
             }
         }
 
-        // --- Aimbot logic ---
         Entity target = getCurrentTarget();
         if (target == null) return;
 
@@ -428,18 +427,22 @@ public class ZAimbot extends Module {
     private void onRender2D(Render2DEvent event) {
         if (!hudEnabled.get() || mc.player == null) return;
 
+        TextRenderer text = TextRenderer.get();
         int yOffset = 50;
         for (TeamPayload p : TEAM_CACHE.values()) {
-            if (!Friends.get().isFriend(p.name())) continue;
+            PlayerInfo info = mc.getConnection() != null ? mc.getConnection().getPlayerInfo(p.uuid()) : null;
+            if (info == null || !Friends.get().isFriend(info)) continue;
 
             double dist = mc.player.distanceToSqr(p.x(), p.y(), p.z());
-            if (dist < 400) continue; // Skip if within 20 blocks
+            if (dist < 400) continue;
 
-            String text = String.format("%s | HP: %.1f | Arm: %.0f | X: %.0f Y: %.0f Z: %.0f",
+            String txt = String.format("%s | HP: %.1f | Arm: %.0f | X: %.0f Y: %.0f Z: %.0f",
                     p.name(), p.hp(), p.armor(), p.x(), p.y(), p.z());
-            event.renderer.text(text, 10, yOffset, 0x00FF00);
+            
+            text.begin(1, false, true);
+            text.render(txt, 10, yOffset, 0x00FF00, false);
+            text.end();
 
-            // Directional Arrow
             double dx = p.x() - mc.player.getX();
             double dz = p.z() - mc.player.getZ();
             float angle = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90;
@@ -457,7 +460,9 @@ public class ZAimbot extends Module {
             float rx = cx + size * (float) Math.sin(rad + 2.5f);
             float ry = cy - size * (float) Math.cos(rad + 2.5f);
 
-            event.renderer.triangle(ex, ey, lx, ly, rx, ry, 0x00FF00);
+            Renderer2D.COLOR.begin();
+            Renderer2D.COLOR.triangle(ex, ey, lx, ly, rx, ry, 0x00FF00);
+            Renderer2D.COLOR.render(null);
 
             yOffset += 15;
         }
@@ -487,7 +492,7 @@ public class ZAimbot extends Module {
             event.renderer.line(x - s, midY, z + s, x - s, midY, z - s, c);
         } else if (espMode.get() == EspMode.Beacon) {
             AABB beam = new AABB(x - s * 0.2, headY, z - s * 0.2, x + s * 0.2, headY + 64, z + s * 0.2);
-            event.renderer.box(beam, c, c, ShapeMode.Sides, 0); // Solid filled beam
+            event.renderer.box(beam, c, c, ShapeMode.Sides, 0);
         }
     }
 
@@ -638,7 +643,7 @@ public class ZAimbot extends Module {
 
     // ===== Custom Payload for Meteorist-to-Meteorist Comms =====
     public record TeamPayload(UUID uuid, String name, double x, double y, double z, float hp, float armor) implements CustomPayload {
-        public static final CustomPayload.Id<TeamPayload> ID = new CustomPayload.Id<>(ResourceLocation.fromNamespaceAndPath("meteorist", "team_payload"));
+        public static final CustomPayload.Id<TeamPayload> ID = new CustomPayload.Id<>(Identifier.of("meteorist", "team_payload"));
         public static final PacketCodec<RegistryFriendlyByteBuf, TeamPayload> CODEC = PacketCodec.of(
             (value, buf) -> {
                 buf.writeUUID(value.uuid);
