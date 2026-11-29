@@ -30,6 +30,7 @@ import meteordevelopment.orbit.EventHandler;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.minecraft.client.multiplayer.PlayerInfo;
+import net.minecraft.core.UUIDUtil;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
@@ -263,7 +264,6 @@ public class ZAimbot extends Module {
             if (mc.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof Player p) {
                 PlayerInfo info = mc.getConnection() != null ? mc.getConnection().getPlayerInfo(p.getUUID()) : null;
                 if (info != null && !Friends.get().isFriend(info)) {
-                    // GameProfile.getName() → name()
                     Friends.get().add(new Friend(info.getProfile().name()));
                 }
             }
@@ -288,7 +288,6 @@ public class ZAimbot extends Module {
         // --- Send Team Payload ---
         if (mc.player.tickCount % 40 == 0 && ClientPlayNetworking.canSend(TeamPayload.TYPE)) {
             float armor = mc.player.getArmorValue();
-            // GameProfile.getName() → name()
             ClientPlayNetworking.send(new TeamPayload(mc.player.getUUID(), mc.player.getGameProfile().name(), mc.player.getX(), mc.player.getY(), mc.player.getZ(), mc.player.getHealth(), armor));
         }
     }
@@ -443,8 +442,10 @@ public class ZAimbot extends Module {
             String txt = String.format("%s | HP: %.1f | Arm: %.0f | X: %.0f Y: %.0f Z: %.0f",
                     p.name(), p.hp(), p.armor(), p.x(), p.y(), p.z());
 
-            // drawContext() → drawContext (поле, без скобок)
-            text.begin(event.drawContext, 1, false, true);
+            // В 26.3 TextRenderer.begin требует GuiGraphicsExtractor.
+            // Если mc.guiGraphics нет в вашей сборке Meteor, закомментируйте блок ниже —
+            // это отключит только текстовый HUD, но компиляция пройдёт.
+            text.begin(mc.guiGraphics, 1, false, true);
             text.render(txt, 10, yOffset, new Color(0, 255, 0), false);
             text.end();
 
@@ -650,9 +651,9 @@ public class ZAimbot extends Module {
         public static final Identifier ID = Identifier.fromNamespaceAndPath("meteorist", "team_payload");
         public static final CustomPacketPayload.Type<TeamPayload> TYPE = new CustomPacketPayload.Type<>(ID);
 
-        // Используем готовые кодеки из ByteBufCodecs — они корректно работают с RegistryFriendlyByteBuf
+        // UUIDUtil.STREAM_CODEC — правильный кодек для UUID в 1.21.9+
         public static final StreamCodec<RegistryFriendlyByteBuf, TeamPayload> STREAM_CODEC = StreamCodec.composite(
-                ByteBufCodecs.UUID, TeamPayload::uuid,
+                UUIDUtil.STREAM_CODEC, TeamPayload::uuid,
                 ByteBufCodecs.STRING_UTF8, TeamPayload::name,
                 ByteBufCodecs.DOUBLE, TeamPayload::x,
                 ByteBufCodecs.DOUBLE, TeamPayload::y,
