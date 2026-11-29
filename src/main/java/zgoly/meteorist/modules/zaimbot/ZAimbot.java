@@ -1,6 +1,5 @@
 package zgoly.meteorist.modules.zaimbot;
 
-import com.mojang.blaze3d.systems.RenderSystem;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.gui.GuiTheme;
@@ -25,7 +24,6 @@ import meteordevelopment.orbit.EventHandler;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
-import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.AgeableMob;
 import net.minecraft.world.entity.Entity;
@@ -46,7 +44,6 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import zgoly.meteorist.Meteorist;
 import zgoly.meteorist.utils.config.MeteoristConfigManager;
@@ -246,13 +243,13 @@ public class ZAimbot extends Module {
     // ===== Targeting (NEW) =====
     private final Setting<Boolean> targetLock = sgTargeting.add(new BoolSetting.Builder()
             .name("target-lock")
-            .description("Lock onto a single nearest player. Toggle module or RMB with sword to re-select.")
+            .description("Lock onto a single nearest player. Does not switch until module is toggled.")
             .defaultValue(true)
             .build()
     );
     private final Setting<Boolean> espEnabled = sgTargeting.add(new BoolSetting.Builder()
             .name("esp")
-            .description("Show a small cube above the locked target's head, visible through walls.")
+            .description("Show a marker above the locked target's head.")
             .defaultValue(false)
             .build()
     );
@@ -269,6 +266,13 @@ public class ZAimbot extends Module {
             .defaultValue(0.2)
             .min(0.05)
             .sliderMax(0.5)
+            .visible(espEnabled::get)
+            .build()
+    );
+    private final Setting<Boolean> espBeam = sgTargeting.add(new BoolSetting.Builder()
+            .name("esp-beam")
+            .description("Draw a vertical beacon-style beam above the marker.")
+            .defaultValue(true)
             .visible(espEnabled::get)
             .build()
     );
@@ -336,7 +340,6 @@ public class ZAimbot extends Module {
     private long invisibleSince = 0;
     private long lastRandomizeTime = 0;
     private double currentRandomMultiplier = 1.0;
-    private boolean lastUsePressed = false;
 
     public ZAimbot() {
         super(Meteorist.CATEGORY, "z-aimbot", "Smart aimbot that takes many settings into account when targeting.");
@@ -349,7 +352,6 @@ public class ZAimbot extends Module {
         invisibleSince = 0;
         lastRandomizeTime = 0;
         currentRandomMultiplier = 1.0;
-        lastUsePressed = false;
     }
 
     @Override
@@ -358,23 +360,18 @@ public class ZAimbot extends Module {
         invisibleSince = 0;
     }
 
-    // ===== NEW tick: right-click sword to select target =====
+    // ===== NEW tick: только выбор ближайшего игрока =====
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
 
-        if (targetLock.get()) {
-            boolean pressed = mc.options.useKey.isDown();
-            if (pressed && !lastUsePressed && mc.player.getMainHandItem().is(ItemTags.SWORDS)) {
-                if (mc.crosshairTarget instanceof EntityHitResult ehr
-                        && ehr.getEntity() instanceof Player p
-                        && p != mc.player) {
-                    lockedTarget = p;
-                }
-            }
-            lastUsePressed = pressed;
-        } else {
-            lastUsePressed = mc.options.useKey.isDown();
+        if (!targetLock.get()) {
+            lockedTarget = null;
+            return;
+        }
+
+        if (lockedTarget == null || lockedTarget.isRemoved() || !lockedTarget.isAlive()) {
+            lockedTarget = findNearestPlayer();
         }
     }
 
@@ -469,7 +466,7 @@ public class ZAimbot extends Module {
         MeteoristConfigManager.configManager(theme, list, this);
     }
 
-    // ===== Render3D: ESP + вся логика фильтров наводки =====
+    // ===== Render3D: ESP + вся логика наводки =====
     @EventHandler
     private void onRender3D(Render3DEvent event) {
         if (mc.player == null || mc.level == null) return;
@@ -482,13 +479,13 @@ public class ZAimbot extends Module {
         Entity target = getCurrentTarget();
         if (target == null) return;
 
-        // --- Фильтр по предмету в руке (как было) ---
+        // --- Фильтр по предмету в руке ---
         Item heldItem = mc.player.getMainHandItem().getItem();
         if (itemFilteringMode.get() == OperationMode.Blacklist
                 ? itemBlacklist.get().contains(heldItem)
                 : !itemWhitelist.get().contains(heldItem)) return;
 
-        // --- NEW: time reaction при невидимой цели ---
+        // --- time reaction при невидимой цели ---
         long now = System.currentTimeMillis();
         if (reactionDelay.get() > 0) {
             boolean visible = PlayerUtils.canSeeEntity(target);
@@ -500,16 +497,16 @@ public class ZAimbot extends Module {
             }
         }
 
-        // --- NEW: не целиться, если прицел уже внутри хитбокса ---
+        // --- не целиться, если прицел уже внутри хитбокса ---
         if (stopWhenInsideHitbox.get() && isCrosshairInsideHitbox(target)) return;
 
-        // --- NEW: обновить рандомный множитель скорости ---
+        // --- обновить рандомный множитель скорости ---
         updateRandomMultiplier();
 
         aim(mc.player, target);
     }
 
-    // ===== NEW: helpers =====
+    // ===== helpers =====
     private Entity getCurrentTarget() {
         if (targetLock.get()) {
             if (lockedTarget == null || lockedTarget.isRemoved() || !lockedTarget.isAlive()) {
@@ -557,17 +554,21 @@ public class ZAimbot extends Module {
     }
 
     private void renderESP(Render3DEvent event, LivingEntity target) {
-        double x = target.getX();
-        double y = target.getY() + target.getEyeHeight() + 0.5;
-        double z = target.getZ();
-        double s = espSize.get();
-        AABB box = new AABB(x - s, y - s, z - s, x + s, y + s, z + s);
         SettingColor c = espColor.get();
-        RenderSystem.disableDepthTest();
-        try {
-            event.renderer.box(box, c, c, ShapeMode.Both, 0);
-        } finally {
-            RenderSystem.enableDepthTest();
+        double s = espSize.get();
+        double x = target.getX();
+        double y = target.getY() + target.getEyeHeight() + 0.4;
+        double z = target.getZ();
+
+        // Куб-маркер над головой
+        AABB marker = new AABB(x - s, y - s, z - s, x + s, y + s, z + s);
+        event.renderer.box(marker, c, c, ShapeMode.Both, 0);
+
+        // Вертикальный луч (маяк)
+        if (espBeam.get()) {
+            double bw = s * 0.25;
+            AABB beam = new AABB(x - bw, y + s, z - bw, x + bw, y + s + 12, z + bw);
+            event.renderer.box(beam, c, c, ShapeMode.Lines, 0);
         }
     }
 
@@ -612,7 +613,7 @@ public class ZAimbot extends Module {
         };
     }
 
-    // ===== aim() (с добавленной рандомизацией и нелинейностью) =====
+    // ===== aim() (с рандомизацией и нелинейностью) =====
     private void aim(LivingEntity player, Entity target) {
         Vec3 predictedPos = target.position().add(target.getDeltaMovement().scale(targetMovementPrediction.get()));
         float yaw = (float) Rotations.getYaw(predictedPos);
