@@ -34,9 +34,10 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
-import net.minecraft.resources.ResourceLocation;
+import net.minecraft.resources.Identifier;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.*;
@@ -262,7 +263,8 @@ public class ZAimbot extends Module {
             if (mc.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof Player p) {
                 PlayerInfo info = mc.getConnection() != null ? mc.getConnection().getPlayerInfo(p.getUUID()) : null;
                 if (info != null && !Friends.get().isFriend(info)) {
-                    Friends.get().add(new Friend(info.getProfile().getName()));
+                    // GameProfile.getName() → name()
+                    Friends.get().add(new Friend(info.getProfile().name()));
                 }
             }
         }
@@ -286,7 +288,8 @@ public class ZAimbot extends Module {
         // --- Send Team Payload ---
         if (mc.player.tickCount % 40 == 0 && ClientPlayNetworking.canSend(TeamPayload.TYPE)) {
             float armor = mc.player.getArmorValue();
-            ClientPlayNetworking.send(new TeamPayload(mc.player.getUUID(), mc.player.getGameProfile().getName(), mc.player.getX(), mc.player.getY(), mc.player.getZ(), mc.player.getHealth(), armor));
+            // GameProfile.getName() → name()
+            ClientPlayNetworking.send(new TeamPayload(mc.player.getUUID(), mc.player.getGameProfile().name(), mc.player.getX(), mc.player.getY(), mc.player.getZ(), mc.player.getHealth(), armor));
         }
     }
 
@@ -352,7 +355,7 @@ public class ZAimbot extends Module {
             remove.action = () -> { trajectories.remove(trajectory); fillWidget(theme, list); };
         }
         if (!trajectories.isEmpty()) list.add(theme.horizontalSeparator()).expandX();
-        
+
         WContainer controls = list.add(theme.horizontalList()).expandX().widget();
         WButton add = controls.add(theme.button("Add Trajectory")).expandX().widget();
         add.action = () -> { trajectories.add(new AimTrajectory()); fillWidget(theme, list); };
@@ -439,9 +442,9 @@ public class ZAimbot extends Module {
 
             String txt = String.format("%s | HP: %.1f | Arm: %.0f | X: %.0f Y: %.0f Z: %.0f",
                     p.name(), p.hp(), p.armor(), p.x(), p.y(), p.z());
-            
-            // Исправлено: begin() теперь принимает GuiGraphicsExtractor, а render() — Color
-            text.begin(event.drawContext(), 1, false, true);
+
+            // drawContext() → drawContext (поле, без скобок)
+            text.begin(event.drawContext, 1, false, true);
             text.render(txt, 10, yOffset, new Color(0, 255, 0), false);
             text.end();
 
@@ -463,9 +466,8 @@ public class ZAimbot extends Module {
             float ry = cy - size * (float) Math.cos(rad + 2.5f);
 
             Renderer2D.COLOR.begin();
-            // Исправлено: triangle() теперь принимает Color
             Renderer2D.COLOR.triangle(ex, ey, lx, ly, rx, ry, new Color(0, 255, 0));
-            Renderer2D.COLOR.render(); // render() без аргументов
+            Renderer2D.COLOR.render();
             yOffset += 15;
         }
     }
@@ -645,17 +647,18 @@ public class ZAimbot extends Module {
 
     // ===== Custom Payload for Meteorist-to-Meteorist Comms =====
     public record TeamPayload(UUID uuid, String name, double x, double y, double z, float hp, float armor) implements CustomPacketPayload {
-        public static final ResourceLocation ID = ResourceLocation.fromNamespaceAndPath("meteorist", "team_payload");
+        public static final Identifier ID = Identifier.fromNamespaceAndPath("meteorist", "team_payload");
         public static final CustomPacketPayload.Type<TeamPayload> TYPE = new CustomPacketPayload.Type<>(ID);
 
+        // Используем готовые кодеки из ByteBufCodecs — они корректно работают с RegistryFriendlyByteBuf
         public static final StreamCodec<RegistryFriendlyByteBuf, TeamPayload> STREAM_CODEC = StreamCodec.composite(
-                StreamCodec.of((buf, uuid) -> buf.writeUUID(uuid), RegistryFriendlyByteBuf::readUUID), TeamPayload::uuid,
-                StreamCodec.of((buf, str) -> buf.writeUtf(str), RegistryFriendlyByteBuf::readUtf), TeamPayload::name,
-                StreamCodec.of((buf, val) -> buf.writeDouble(val), RegistryFriendlyByteBuf::readDouble), TeamPayload::x,
-                StreamCodec.of((buf, val) -> buf.writeDouble(val), RegistryFriendlyByteBuf::readDouble), TeamPayload::y,
-                StreamCodec.of((buf, val) -> buf.writeDouble(val), RegistryFriendlyByteBuf::readDouble), TeamPayload::z,
-                StreamCodec.of((buf, val) -> buf.writeFloat(val), RegistryFriendlyByteBuf::readFloat), TeamPayload::hp,
-                StreamCodec.of((buf, val) -> buf.writeFloat(val), RegistryFriendlyByteBuf::readFloat), TeamPayload::armor,
+                ByteBufCodecs.UUID, TeamPayload::uuid,
+                ByteBufCodecs.STRING_UTF8, TeamPayload::name,
+                ByteBufCodecs.DOUBLE, TeamPayload::x,
+                ByteBufCodecs.DOUBLE, TeamPayload::y,
+                ByteBufCodecs.DOUBLE, TeamPayload::z,
+                ByteBufCodecs.FLOAT, TeamPayload::hp,
+                ByteBufCodecs.FLOAT, TeamPayload::armor,
                 TeamPayload::new
         );
 
