@@ -442,10 +442,9 @@ public class ZAimbot extends Module {
             String txt = String.format("%s | HP: %.1f | Arm: %.0f | X: %.0f Y: %.0f Z: %.0f",
                     p.name(), p.hp(), p.armor(), p.x(), p.y(), p.z());
 
-            // В 26.3 TextRenderer.begin требует GuiGraphicsExtractor.
-            // Если mc.guiGraphics нет в вашей сборке Meteor, закомментируйте блок ниже —
-            // это отключит только текстовый HUD, но компиляция пройдёт.
-            text.begin(mc.guiGraphics, 1, false, true);
+            // В Meteor 26.3 графический контекст берётся из события рендера.
+            // Поле называется context (или drawContext, если context не сработает).
+            text.begin(event.context, 1, false, true);
             text.render(txt, 10, yOffset, new Color(0, 255, 0), false);
             text.end();
 
@@ -651,7 +650,6 @@ public class ZAimbot extends Module {
         public static final Identifier ID = Identifier.fromNamespaceAndPath("meteorist", "team_payload");
         public static final CustomPacketPayload.Type<TeamPayload> TYPE = new CustomPacketPayload.Type<>(ID);
 
-        // UUIDUtil.STREAM_CODEC — правильный кодек для UUID в 1.21.9+
         public static final StreamCodec<RegistryFriendlyByteBuf, TeamPayload> STREAM_CODEC = StreamCodec.composite(
                 UUIDUtil.STREAM_CODEC, TeamPayload::uuid,
                 ByteBufCodecs.STRING_UTF8, TeamPayload::name,
