@@ -2,11 +2,11 @@ package zgoly.meteorist.modules;
 
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.renderer.ShapeMode;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.friends.Friend;
 import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.multiplayer.PlayerInfo;
@@ -16,7 +16,6 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
-import meteordevelopment.meteorclient.renderer.ShapeMode;
 import zgoly.meteorist.Meteorist;
 
 import java.util.ArrayList;
@@ -55,12 +54,6 @@ public class ZAutoSprint extends Module {
     private final Setting<Double> espSize = sgEsp.add(new DoubleSetting.Builder()
             .name("esp-size").description("Размер ESP-метки.").defaultValue(0.2).min(0.05).sliderMax(0.5).build()
     );
-    private final Setting<Boolean> showHpBar = sgEsp.add(new BoolSetting.Builder()
-            .name("show-hp").description("Показывать HP-бар слева от метки.").defaultValue(true).build()
-    );
-    private final Setting<Boolean> showNameMarker = sgEsp.add(new BoolSetting.Builder()
-            .name("show-name").description("Показывать маркер ника/доната справа (цвет = цвет команды).").defaultValue(true).build()
-    );
 
     // === State ===
     public static boolean wTapActive = false;
@@ -71,7 +64,7 @@ public class ZAutoSprint extends Module {
     private boolean lastUsePressed = false;
 
     public ZAutoSprint() {
-        super(Meteorist.CATEGORY, "z-auto-sprint", "Автоспринт, W-Tap и ESP (HP / ник / донат).");
+        super(Meteorist.CATEGORY, "z-auto-sprint", "Автоспринт, W-Tap и ESP.");
     }
 
     @Override
@@ -194,36 +187,25 @@ public class ZAutoSprint extends Module {
                 );
             }
             case Diamond -> {
-                // Прямоугольный ромб: шире по X, уже по Z + заливка
-                double w = s * 1.5;    // X
-                double d = s * 0.7;    // Z
+                // Прямоугольный ромб: шире по X, уже по Z. Только линии.
+                double w = s * 1.5;    // X — шире
+                double d = s * 0.7;    // Z — уже
                 double h = s * 1.2;    // высота
                 double topY = headY + h;
                 double botY = headY - h;
 
-                Color fill = new Color(color.r, color.g, color.b, 80);
-
-                // Верхняя пирамида — 4 треугольника
-                event.renderer.triangle(x - w, headY, z - d, x + w, headY, z - d, x, topY, z, fill);
-                event.renderer.triangle(x + w, headY, z - d, x + w, headY, z + d, x, topY, z, fill);
-                event.renderer.triangle(x + w, headY, z + d, x - w, headY, z + d, x, topY, z, fill);
-                event.renderer.triangle(x - w, headY, z + d, x - w, headY, z - d, x, topY, z, fill);
-
-                // Нижняя пирамида — 4 треугольника
-                event.renderer.triangle(x - w, headY, z - d, x + w, headY, z - d, x, botY, z, fill);
-                event.renderer.triangle(x + w, headY, z - d, x + w, headY, z + d, x, botY, z, fill);
-                event.renderer.triangle(x + w, headY, z + d, x - w, headY, z + d, x, botY, z, fill);
-                event.renderer.triangle(x - w, headY, z + d, x - w, headY, z - d, x, botY, z, fill);
-
-                // Рёбра (контур)
+                // Верхняя пирамида
                 event.renderer.line(x - w, headY, z - d, x, topY, z, color);
                 event.renderer.line(x + w, headY, z - d, x, topY, z, color);
                 event.renderer.line(x - w, headY, z + d, x, topY, z, color);
                 event.renderer.line(x + w, headY, z + d, x, topY, z, color);
+
+                // Нижняя пирамида
                 event.renderer.line(x - w, headY, z - d, x, botY, z, color);
                 event.renderer.line(x + w, headY, z - d, x, botY, z, color);
                 event.renderer.line(x - w, headY, z + d, x, botY, z, color);
                 event.renderer.line(x + w, headY, z + d, x, botY, z, color);
+
                 // Среднее кольцо
                 event.renderer.line(x - w, headY, z - d, x + w, headY, z - d, color);
                 event.renderer.line(x + w, headY, z - d, x + w, headY, z + d, color);
@@ -232,67 +214,8 @@ public class ZAutoSprint extends Module {
             }
             case Beacon -> {
                 AABB beam = new AABB(x - s * 0.2, headY, z - s * 0.2, x + s * 0.2, headY + 64, z + s * 0.2);
-                event.renderer.box(beam, color, color, ShapeMode.Both, 0);
+                event.renderer.box(beam, color, color, ShapeMode.Sides, 0);
             }
         }
-
-        // === HP-бар слева ===
-        if (showHpBar.get()) {
-            drawHpBar(event, x - s * 2.5, headY, z, p.getHealth(), p.getMaxHealth());
-        }
-
-        // === Маркер ника/доната справа (цвет команды) ===
-        if (showNameMarker.get()) {
-            drawNameMarker(event, x + s * 2.5, headY, z, p);
-        }
-    }
-
-    private void drawHpBar(Render3DEvent event, double x, double y, double z, float hp, float maxHp) {
-        double barHeight = 0.9;
-        double barWidth = 0.09;
-        double halfH = barHeight / 2;
-
-        float pct = Math.max(0f, Math.min(1f, hp / maxHp));
-        int r = (int) (255 * (1 - pct));
-        int g = (int) (255 * pct);
-        Color hpColor = new Color(r, g, 20);
-
-        // Фон
-        event.renderer.box(
-                new AABB(x - barWidth, y - halfH, z - barWidth, x + barWidth, y + halfH, z + barWidth),
-                new Color(0, 0, 0, 180), new Color(0, 0, 0, 180), ShapeMode.Both, 0
-        );
-        // Заполнение снизу вверх
-        double filledTop = y - halfH + barHeight * pct;
-        event.renderer.box(
-                new AABB(x - barWidth, y - halfH, z - barWidth, x + barWidth, filledTop, z + barWidth),
-                hpColor, hpColor, ShapeMode.Both, 0
-        );
-    }
-
-    private void drawNameMarker(Render3DEvent event, double x, double y, double z, Player p) {
-        // Цвет из команды = индикатор донат-статуса на большинстве серверов
-        Color nameColor;
-        try {
-            var team = p.getTeam();
-            if (team != null) {
-                var c = team.getColor();
-                Integer rgb = c.getColorValue();
-                if (rgb != null) nameColor = new Color(rgb | 0xFF000000);
-                else nameColor = new Color(255, 255, 255);
-            } else {
-                // Уникальный цвет по хешу имени
-                int hash = p.getName().getString().hashCode();
-                nameColor = new Color((hash >> 16) & 0xFF, (hash >> 8) & 0xFF, hash & 0xFF);
-            }
-        } catch (Exception e) {
-            nameColor = new Color(255, 255, 255);
-        }
-
-        double markSize = 0.16;
-        event.renderer.box(
-                new AABB(x - markSize, y - markSize, z - markSize, x + markSize, y + markSize, z + markSize),
-                nameColor, nameColor, ShapeMode.Both, 0
-        );
     }
 }
