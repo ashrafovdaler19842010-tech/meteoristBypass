@@ -1,6 +1,5 @@
 package zgoly.meteorist.modules.zaimbot;
 
-import meteordevelopment.meteorclient.events.render.Render2DEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.gui.GuiTheme;
@@ -9,10 +8,7 @@ import meteordevelopment.meteorclient.gui.widgets.containers.WContainer;
 import meteordevelopment.meteorclient.gui.widgets.containers.WVerticalList;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WMinus;
-import meteordevelopment.meteorclient.renderer.Renderer2D;
-import meteordevelopment.meteorclient.renderer.ShapeMode;
 import meteordevelopment.meteorclient.settings.*;
-import meteordevelopment.meteorclient.systems.friends.Friend;
 import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.combat.BowAimbot;
@@ -22,13 +18,7 @@ import meteordevelopment.meteorclient.utils.entity.Target;
 import meteordevelopment.meteorclient.utils.entity.TargetUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
-import meteordevelopment.meteorclient.utils.render.color.Color;
-import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.client.multiplayer.PlayerInfo;
-import net.minecraft.nbt.CompoundTag;
-import net.minecraft.nbt.ListTag;
-import net.minecraft.nbt.Tag;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.*;
@@ -44,7 +34,6 @@ import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import zgoly.meteorist.Meteorist;
@@ -58,11 +47,8 @@ import static zgoly.meteorist.utils.MeteoristUtils.calculateFov;
 public class ZAimbot extends Module {
     private final SettingGroup sgFilter = settings.createGroup("Filter");
     private final SettingGroup sgAim = settings.createGroup("Aim");
-    private final SettingGroup sgTeam = settings.createGroup("Team & ESP");
     private final SettingGroup sgTargeting = settings.createGroup("Targeting");
     private final SettingGroup sgRandomization = settings.createGroup("Randomization");
-
-    public enum EspMode { Cube, Diamond, Beacon }
 
     // ===== Filter =====
     private final Setting<Set<EntityType<?>>> entities = sgFilter.add(new EntityTypeListSetting.Builder()
@@ -146,26 +132,6 @@ public class ZAimbot extends Module {
             .name("speed-pitch").description("Speed at which to adjust vertical (pitch) aim.").min(0).defaultValue(1).sliderRange(0.1, 10).visible(() -> !instantPitch.get()).build()
     );
 
-    // ===== Team & ESP =====
-    private final Setting<Boolean> espEnabled = sgTeam.add(new BoolSetting.Builder()
-            .name("esp").description("Enable ESP markers.").defaultValue(true).build()
-    );
-    private final Setting<EspMode> espMode = sgTeam.add(new EnumSetting.Builder<EspMode>()
-            .name("esp-mode").description("Shape of the ESP marker.").defaultValue(EspMode.Cube).build()
-    );
-    private final Setting<SettingColor> espColor = sgTeam.add(new ColorSetting.Builder()
-            .name("esp-color").description("Color for locked targets.").defaultValue(new SettingColor(255, 0, 0, 255)).build()
-    );
-    private final Setting<SettingColor> friendEspColor = sgTeam.add(new ColorSetting.Builder()
-            .name("friend-esp-color").description("Color for friends.").defaultValue(new SettingColor(0, 255, 0, 255)).build()
-    );
-    private final Setting<Double> espSize = sgTeam.add(new DoubleSetting.Builder()
-            .name("esp-size").description("Size of the ESP marker.").defaultValue(0.2).min(0.05).sliderMax(0.5).build()
-    );
-    private final Setting<Boolean> hudEnabled = sgTeam.add(new BoolSetting.Builder()
-            .name("team-hud").description("Show on-screen arrows pointing to friends.").defaultValue(true).build()
-    );
-
     // ===== Targeting =====
     private final Setting<Boolean> targetLock = sgTargeting.add(new BoolSetting.Builder()
             .name("target-lock").description("Lock onto a single nearest player.").defaultValue(true).build()
@@ -195,16 +161,11 @@ public class ZAimbot extends Module {
     );
 
     private final List<AimTrajectory> trajectories = new ArrayList<>();
-
-    // ===== Local state (без сети) =====
-    private final List<UUID> espTargets = new ArrayList<>();
     private final Random random = new Random();
     private LivingEntity lockedTarget = null;
     private long invisibleSince = 0;
     private long lastRandomizeTime = 0;
     private double currentRandomMultiplier = 1.0;
-    private boolean lastPickPressed = false;
-    private boolean lastUsePressed = false;
 
     public ZAimbot() {
         super(Meteorist.CATEGORY, "z-aimbot", "Smart aimbot that takes many settings into account when targeting.");
@@ -216,82 +177,22 @@ public class ZAimbot extends Module {
         invisibleSince = 0;
         lastRandomizeTime = 0;
         currentRandomMultiplier = 1.0;
-        lastPickPressed = false;
-        lastUsePressed = false;
     }
 
     @Override
     public void onDeactivate() {
         lockedTarget = null;
         invisibleSince = 0;
-        espTargets.clear();
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
-
-        // --- Target lock ---
         if (!targetLock.get()) {
             lockedTarget = null;
         } else if (lockedTarget == null || lockedTarget.isRemoved() || !lockedTarget.isAlive()) {
             lockedTarget = findNearestPlayer();
         }
-
-        // --- MMB add friend ---
-        boolean pickPressed = mc.options.keyPickItem.isDown();
-        if (pickPressed && !lastPickPressed) {
-            if (mc.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof Player p) {
-                PlayerInfo info = mc.getConnection() != null ? mc.getConnection().getPlayerInfo(p.getUUID()) : null;
-                if (info != null && !Friends.get().isFriend(info)) {
-                    Friends.get().add(new Friend(info.getProfile().name()));
-                }
-            }
-        }
-        lastPickPressed = pickPressed;
-
-        // --- RMB Sword toggle local ESP target ---
-        boolean usePressed = mc.options.keyUse.isDown();
-        if (usePressed && !lastUsePressed && mc.player.getMainHandItem().is(ItemTags.SWORDS)) {
-            if (mc.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof Player p) {
-                if (espTargets.contains(p.getUUID())) {
-                    espTargets.remove(p.getUUID());
-                    if (lockedTarget == p) lockedTarget = null;
-                } else {
-                    espTargets.add(p.getUUID());
-                    lockedTarget = p;
-                }
-            }
-        }
-        lastUsePressed = usePressed;
-    }
-
-    @Override
-    public CompoundTag toTag() {
-        CompoundTag tag = super.toTag();
-        ListTag list = new ListTag();
-        for (AimTrajectory trajectory : trajectories) {
-            CompoundTag tTag = new CompoundTag();
-            tTag.put("trajectory", trajectory.toTag());
-            list.add(tTag);
-        }
-        tag.put("trajectories", list);
-        return tag;
-    }
-
-    @Override
-    public Module fromTag(CompoundTag tag) {
-        super.fromTag(tag);
-        trajectories.clear();
-        ListTag list = tag.getListOrEmpty("trajectories");
-        for (Tag tagII : list) {
-            CompoundTag tagI = (CompoundTag) tagII;
-            AimTrajectory trajectory = new AimTrajectory();
-            CompoundTag trajectoryTag = (CompoundTag) tagI.get("trajectory");
-            if (trajectoryTag != null) trajectory.fromTag(trajectoryTag);
-            trajectories.add(trajectory);
-        }
-        return this;
     }
 
     @Override
@@ -335,37 +236,12 @@ public class ZAimbot extends Module {
         WButton removeAll = controls.add(theme.button("Remove All Trajectories")).expandX().widget();
         removeAll.action = () -> { trajectories.clear(); fillWidget(theme, list); };
 
-        list.add(theme.horizontalSeparator()).expandX();
-        WContainer clearControls = list.add(theme.horizontalList()).expandX().widget();
-        WButton clearEsp = clearControls.add(theme.button("Clear ESP Targets")).expandX().widget();
-        clearEsp.action = () -> {
-            espTargets.clear();
-            lockedTarget = null;
-        };
-
         MeteoristConfigManager.configManager(theme, list, this);
     }
 
     @EventHandler
     private void onRender3D(Render3DEvent event) {
         if (mc.player == null || mc.level == null) return;
-
-        if (espEnabled.get()) {
-            // Локально помеченные цели (ПКМ мечом)
-            for (UUID uuid : new ArrayList<>(espTargets)) {
-                Player p = mc.level.getPlayerByUUID(uuid);
-                if (p != null) {
-                    renderESP(event, p.getX(), p.getY(), p.getZ(), p.getBoundingBox().getYsize(), espColor.get());
-                }
-            }
-
-            // Все друзья, которые реально в мире
-            for (Player p : mc.level.players()) {
-                if (Friends.get().isFriend(p)) {
-                    renderESP(event, p.getX(), p.getY(), p.getZ(), p.getBoundingBox().getYsize(), friendEspColor.get());
-                }
-            }
-        }
 
         Entity target = getCurrentTarget();
         if (target == null) return;
@@ -392,67 +268,6 @@ public class ZAimbot extends Module {
         aim(mc.player, target);
     }
 
-    @EventHandler
-    private void onRender2D(Render2DEvent event) {
-        if (!hudEnabled.get() || mc.player == null || mc.level == null) return;
-
-        for (Player p : mc.level.players()) {
-            if (p == mc.player || !Friends.get().isFriend(p)) continue;
-
-            double dx = p.getX() - mc.player.getX();
-            double dz = p.getZ() - mc.player.getZ();
-            double distSq = dx * dx + dz * dz;
-            if (distSq < 400) continue; // не рисуем стрелку, если друг рядом (< 20 блоков)
-
-            float angle = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90;
-            float relativeAngle = Mth.wrapDegrees(angle - mc.player.getYRot());
-            float rad = (float) Math.toRadians(relativeAngle);
-
-            float cx = 320;
-            float cy = 54;
-            float size = 5;
-
-            float ex = cx + size * (float) Math.sin(rad);
-            float ey = cy - size * (float) Math.cos(rad);
-            float lx = cx + size * (float) Math.sin(rad - 2.5f);
-            float ly = cy - size * (float) Math.cos(rad - 2.5f);
-            float rx = cx + size * (float) Math.sin(rad + 2.5f);
-            float ry = cy - size * (float) Math.cos(rad + 2.5f);
-
-            Renderer2D.COLOR.begin();
-            Renderer2D.COLOR.triangle(ex, ey, lx, ly, rx, ry, friendEspColor.get());
-            Renderer2D.COLOR.render();
-        }
-    }
-
-    private void renderESP(Render3DEvent event, double x, double y, double z, double height, SettingColor c) {
-        double s = espSize.get();
-        double headY = y + height + 0.5;
-
-        if (espMode.get() == EspMode.Cube) {
-            event.renderer.box(new AABB(x - s, headY - s, z - s, x + s, headY + s, z + s), c, c, ShapeMode.Both, 0);
-        } else if (espMode.get() == EspMode.Diamond) {
-            double topY = headY + s;
-            double botY = headY - s;
-            double midY = headY;
-            event.renderer.line(x - s, midY, z - s, x, topY, z, c);
-            event.renderer.line(x + s, midY, z - s, x, topY, z, c);
-            event.renderer.line(x - s, midY, z + s, x, topY, z, c);
-            event.renderer.line(x + s, midY, z + s, x, topY, z, c);
-            event.renderer.line(x - s, midY, z - s, x, botY, z, c);
-            event.renderer.line(x + s, midY, z - s, x, botY, z, c);
-            event.renderer.line(x - s, midY, z + s, x, botY, z, c);
-            event.renderer.line(x + s, midY, z + s, x, botY, z, c);
-            event.renderer.line(x - s, midY, z - s, x + s, midY, z - s, c);
-            event.renderer.line(x + s, midY, z - s, x + s, midY, z + s, c);
-            event.renderer.line(x + s, midY, z + s, x - s, midY, z + s, c);
-            event.renderer.line(x - s, midY, z + s, x - s, midY, z - s, c);
-        } else if (espMode.get() == EspMode.Beacon) {
-            AABB beam = new AABB(x - s * 0.2, headY, z - s * 0.2, x + s * 0.2, headY + 64, z + s * 0.2);
-            event.renderer.box(beam, c, c, ShapeMode.Sides, 0);
-        }
-    }
-
     private Entity getCurrentTarget() {
         if (targetLock.get()) {
             if (lockedTarget == null || lockedTarget.isRemoved() || !lockedTarget.isAlive()) {
@@ -471,19 +286,13 @@ public class ZAimbot extends Module {
             if (p == mc.player) continue;
             if (!entityCheck(p)) continue;
             double d = mc.player.distanceToSqr(p);
-            if (d < bestDist) {
-                bestDist = d;
-                best = p;
-            }
+            if (d < bestDist) { bestDist = d; best = p; }
         }
         return best;
     }
 
     private void updateRandomMultiplier() {
-        if (!randomizeSpeed.get()) {
-            currentRandomMultiplier = 1.0;
-            return;
-        }
+        if (!randomizeSpeed.get()) { currentRandomMultiplier = 1.0; return; }
         long now = System.currentTimeMillis();
         if (now - lastRandomizeTime >= randomizeInterval.get().longValue()) {
             double r = randomizeSpeedRange.get();
@@ -584,13 +393,11 @@ public class ZAimbot extends Module {
         double dz = targetPos.z - playerEye.z;
         double hDist = Math.sqrt(dx * dx + dz * dz);
         if (hDist == 0) return 0;
-
         double g = 0.006 * traj.gravity.get();
         double v = traj.velocityScale.get();
         double vSq = v * v;
         double sqrtPart = vSq * vSq - g * (g * hDist * hDist + 2 * dy * vSq);
         if (sqrtPart < 0) return (float) Rotations.getPitch(target, bodyTarget.get());
-
         double pitchRad = Math.atan((vSq - Math.sqrt(sqrtPart)) / (g * hDist));
         return (float) -Math.toDegrees(pitchRad);
     }
