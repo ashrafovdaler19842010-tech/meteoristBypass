@@ -24,6 +24,7 @@ import meteordevelopment.meteorclient.utils.entity.Target;
 import meteordevelopment.meteorclient.utils.entity.TargetUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
+import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
@@ -33,10 +34,10 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
-import net.minecraft.network.codec.PacketCodec;
-import net.minecraft.network.packet.CustomPayload;
+import net.minecraft.network.codec.StreamCodec;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.ItemTags;
-import net.minecraft.util.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.animal.frog.Frog;
@@ -216,9 +217,9 @@ public class ZAimbot extends Module {
     private boolean lastUsePressed = false;
 
     static {
-        PayloadTypeRegistry.playC2S().register(TeamPayload.ID, TeamPayload.CODEC);
-        PayloadTypeRegistry.playS2C().register(TeamPayload.ID, TeamPayload.CODEC);
-        ClientPlayNetworking.registerGlobalReceiver(TeamPayload.ID, (payload, context) -> {
+        PayloadTypeRegistry.playC2S().register(TeamPayload.TYPE, TeamPayload.STREAM_CODEC);
+        PayloadTypeRegistry.playS2C().register(TeamPayload.TYPE, TeamPayload.STREAM_CODEC);
+        ClientPlayNetworking.registerGlobalReceiver(TeamPayload.TYPE, (payload, context) -> {
             context.client().execute(() -> TEAM_CACHE.put(payload.uuid(), payload));
         });
     }
@@ -261,7 +262,7 @@ public class ZAimbot extends Module {
             if (mc.hitResult instanceof EntityHitResult ehr && ehr.getEntity() instanceof Player p) {
                 PlayerInfo info = mc.getConnection() != null ? mc.getConnection().getPlayerInfo(p.getUUID()) : null;
                 if (info != null && !Friends.get().isFriend(info)) {
-                    Friends.get().add(new Friend(info));
+                    Friends.get().add(new Friend(info.getProfile().getName()));
                 }
             }
         }
@@ -283,7 +284,7 @@ public class ZAimbot extends Module {
         lastUsePressed = usePressed;
 
         // --- Send Team Payload ---
-        if (mc.player.tickCount % 40 == 0 && ClientPlayNetworking.canSend(TeamPayload.ID)) {
+        if (mc.player.tickCount % 40 == 0 && ClientPlayNetworking.canSend(TeamPayload.TYPE)) {
             float armor = mc.player.getArmorValue();
             ClientPlayNetworking.send(new TeamPayload(mc.player.getUUID(), mc.player.getGameProfile().getName(), mc.player.getX(), mc.player.getY(), mc.player.getZ(), mc.player.getHealth(), armor));
         }
@@ -439,8 +440,9 @@ public class ZAimbot extends Module {
             String txt = String.format("%s | HP: %.1f | Arm: %.0f | X: %.0f Y: %.0f Z: %.0f",
                     p.name(), p.hp(), p.armor(), p.x(), p.y(), p.z());
             
-            text.begin(1, false, true);
-            text.render(txt, 10, yOffset, 0x00FF00, false);
+            // Исправлено: begin() теперь принимает GuiGraphicsExtractor, а render() — Color
+            text.begin(event.drawContext(), 1, false, true);
+            text.render(txt, 10, yOffset, new Color(0, 255, 0), false);
             text.end();
 
             double dx = p.x() - mc.player.getX();
@@ -461,9 +463,9 @@ public class ZAimbot extends Module {
             float ry = cy - size * (float) Math.cos(rad + 2.5f);
 
             Renderer2D.COLOR.begin();
-            Renderer2D.COLOR.triangle(ex, ey, lx, ly, rx, ry, 0x00FF00);
-            Renderer2D.COLOR.render(null);
-
+            // Исправлено: triangle() теперь принимает Color
+            Renderer2D.COLOR.triangle(ex, ey, lx, ly, rx, ry, new Color(0, 255, 0));
+            Renderer2D.COLOR.render(); // render() без аргументов
             yOffset += 15;
         }
     }
@@ -642,23 +644,24 @@ public class ZAimbot extends Module {
     public enum AimAxes { Both, OnlyYaw, OnlyPitch }
 
     // ===== Custom Payload for Meteorist-to-Meteorist Comms =====
-    public record TeamPayload(UUID uuid, String name, double x, double y, double z, float hp, float armor) implements CustomPayload {
-        public static final CustomPayload.Id<TeamPayload> ID = new CustomPayload.Id<>(Identifier.of("meteorist", "team_payload"));
-        public static final PacketCodec<RegistryFriendlyByteBuf, TeamPayload> CODEC = PacketCodec.of(
-            (value, buf) -> {
-                buf.writeUUID(value.uuid);
-                buf.writeUtf(value.name);
-                buf.writeDouble(value.x);
-                buf.writeDouble(value.y);
-                buf.writeDouble(value.z);
-                buf.writeFloat(value.hp);
-                buf.writeFloat(value.armor);
-            },
-            buf -> new TeamPayload(
-                buf.readUUID(), buf.readUtf(), buf.readDouble(), buf.readDouble(), buf.readDouble(), buf.readFloat(), buf.readFloat()
-            )
+    public record TeamPayload(UUID uuid, String name, double x, double y, double z, float hp, float armor) implements CustomPacketPayload {
+        public static final ResourceLocation ID = ResourceLocation.fromNamespaceAndPath("meteorist", "team_payload");
+        public static final CustomPacketPayload.Type<TeamPayload> TYPE = new CustomPacketPayload.Type<>(ID);
+
+        public static final StreamCodec<RegistryFriendlyByteBuf, TeamPayload> STREAM_CODEC = StreamCodec.composite(
+                StreamCodec.of((buf, uuid) -> buf.writeUUID(uuid), RegistryFriendlyByteBuf::readUUID), TeamPayload::uuid,
+                StreamCodec.of((buf, str) -> buf.writeUtf(str), RegistryFriendlyByteBuf::readUtf), TeamPayload::name,
+                StreamCodec.of((buf, val) -> buf.writeDouble(val), RegistryFriendlyByteBuf::readDouble), TeamPayload::x,
+                StreamCodec.of((buf, val) -> buf.writeDouble(val), RegistryFriendlyByteBuf::readDouble), TeamPayload::y,
+                StreamCodec.of((buf, val) -> buf.writeDouble(val), RegistryFriendlyByteBuf::readDouble), TeamPayload::z,
+                StreamCodec.of((buf, val) -> buf.writeFloat(val), RegistryFriendlyByteBuf::readFloat), TeamPayload::hp,
+                StreamCodec.of((buf, val) -> buf.writeFloat(val), RegistryFriendlyByteBuf::readFloat), TeamPayload::armor,
+                TeamPayload::new
         );
+
         @Override
-        public CustomPayload.Id<? extends CustomPayload> getId() { return ID; }
+        public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+            return TYPE;
+        }
     }
 }
