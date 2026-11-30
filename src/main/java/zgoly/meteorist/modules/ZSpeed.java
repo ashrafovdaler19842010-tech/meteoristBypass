@@ -3,16 +3,8 @@ package zgoly.meteorist.modules;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.utils.player.InvUtils;
-import meteordevelopment.meteorclient.utils.world.BlockUtils;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.item.BlockItem;
-import net.minecraft.world.phys.BlockHitResult;
-import net.minecraft.world.phys.Vec3;
 import zgoly.meteorist.Meteorist;
 
 public class ZSpeed extends Module {
@@ -97,7 +89,7 @@ public class ZSpeed extends Module {
     }
 
     // ==========================================================
-    // РЕЖИМ 1: VANILLA SPEED (пакетный спид из Disabler)
+    // РЕЖИМ 1: VANILLA SPEED (без изменений)
     // ==========================================================
     private void handleVanillaSpeed() {
         tickCounter++;
@@ -118,34 +110,38 @@ public class ZSpeed extends Module {
     }
 
     // ==========================================================
-    // РЕЖИМ 2: LOW HOP (низкие прыжки — меньше время в воздухе)
+    // РЕЖИМ 2: LOW HOP (исправлено через jumpFromGround)
     // ==========================================================
     private void handleLowHop() {
         if (!mc.player.onGround() || !mc.player.input.hasForwardImpulse()) return;
 
-        // Вместо полноценного прыжка (0.42) задаём меньшую вертикальную скорость
+        // jumpFromGround() сам выставляет внутренний флаг импульса (hasImpulse),
+        // который в 1.21.8 стал protected и недоступен напрямую.
+        mc.player.jumpFromGround();
+
+        // Сразу после прыжка корректируем вертикальную скорость до нужной высоты.
+        // Горизонтальную оставляем как есть.
         mc.player.setDeltaMovement(
                 mc.player.getDeltaMovement().x,
                 hopHeight.get(),
                 mc.player.getDeltaMovement().z
         );
-        mc.player.hasImpulse = true; // заставляем физику применить изменение
     }
 
     // ==========================================================
-    // РЕЖИМ 3: STRAFE (ускорение в воздухе, не ломает ванильную физику)
+    // РЕЖИМ 3: STRAFE (без hasImpulse — клиент применит движение сам)
     // ==========================================================
     private void handleStrafe() {
         if (mc.player.onGround()) return;
         if (mc.player.getDeltaMovement().y >= 0) return; // только на падении
 
-        // Ускоряем горизонтальное движение, сохраняя ванильное вертикальное
+        // Ускоряем горизонтальное движение. Клиент отправит обновлённую позицию
+        // на следующем тике, и сервер увидит её как обычное перемещение.
         double boost = strafeBoost.get();
         mc.player.setDeltaMovement(
                 mc.player.getDeltaMovement().x * boost,
                 mc.player.getDeltaMovement().y,
                 mc.player.getDeltaMovement().z * boost
         );
-        mc.player.hasImpulse = true;
     }
 }
