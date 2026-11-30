@@ -4,11 +4,11 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
+import meteordevelopment.meteorclient.utils.world.BlockUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
-import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.phys.BlockHitResult;
@@ -19,43 +19,22 @@ public class ZSpeed extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
     public enum Mode {
-        PlayerHeadJump,
         VanillaSpeed,
-        Bhop
+        LowHop,
+        Strafe
     }
 
     private final Setting<Mode> mode = sgGeneral.add(new EnumSetting.Builder<Mode>()
             .name("mode")
-            .description("PlayerHeadJump - спам головами. VanillaSpeed - пакетный спид. Bhop - авто-прыжок.")
-            .defaultValue(Mode.PlayerHeadJump)
-            .build()
-    );
-
-    // --- PlayerHeadJump ---
-    private final Setting<Integer> jumpBurst = sgGeneral.add(new IntSetting.Builder()
-            .name("jump-burst")
-            .description("Сколько раз ставить голову перед паузой.")
-            .defaultValue(25)
-            .min(10)
-            .sliderMax(40)
-            .visible(() -> mode.get() == Mode.PlayerHeadJump)
-            .build()
-    );
-
-    private final Setting<Integer> pauseTicks = sgGeneral.add(new IntSetting.Builder()
-            .name("pause-ticks")
-            .description("Пауза между залпами (в тиках). 4 = ~200мс.")
-            .defaultValue(4)
-            .min(2)
-            .sliderMax(10)
-            .visible(() -> mode.get() == Mode.PlayerHeadJump)
+            .description("VanillaSpeed — пакетный спид. LowHop — низкие прыжки. Strafe — ускорение в воздухе.")
+            .defaultValue(Mode.VanillaSpeed)
             .build()
     );
 
     // --- VanillaSpeed ---
     private final Setting<Double> distancePerPacket = sgGeneral.add(new DoubleSetting.Builder()
             .name("distance-per-packet")
-            .description("Дистанция за один пакет (для VanillaSpeed).")
+            .description("Дистанция за один пакет (VanillaSpeed).")
             .defaultValue(10.0)
             .min(1.0)
             .sliderMax(20.0)
@@ -63,145 +42,110 @@ public class ZSpeed extends Module {
             .build()
     );
 
-    private int burstCounter = 0;
-    private int pauseCounter = 0;
-    private int originalSlot = -1;
+    private final Setting<Integer> packetInterval = sgGeneral.add(new IntSetting.Builder()
+            .name("packet-interval")
+            .description("Слать пакет каждый N-й тик (VanillaSpeed). 1 = каждый тик.")
+            .defaultValue(1)
+            .min(1)
+            .sliderMax(5)
+            .visible(() -> mode.get() == Mode.VanillaSpeed)
+            .build()
+    );
+
+    // --- LowHop ---
+    private final Setting<Double> hopHeight = sgGeneral.add(new DoubleSetting.Builder()
+            .name("hop-height")
+            .description("Высота низкого прыжка (LowHop). 0.0 = без прыжка, 0.42 = ванильный прыжок.")
+            .defaultValue(0.12)
+            .min(0.0)
+            .sliderMax(0.42)
+            .visible(() -> mode.get() == Mode.LowHop)
+            .build()
+    );
+
+    // --- Strafe ---
+    private final Setting<Double> strafeBoost = sgGeneral.add(new DoubleSetting.Builder()
+            .name("strafe-boost")
+            .description("Множитель ускорения в воздухе (Strafe).")
+            .defaultValue(1.08)
+            .min(1.0)
+            .sliderMax(1.3)
+            .visible(() -> mode.get() == Mode.Strafe)
+            .build()
+    );
+
+    private int tickCounter = 0;
 
     public ZSpeed() {
-        super(Meteorist.CATEGORY, "z-speed", "Speed bypass for Grim/SpaceTime (PlayerHeadJump / VanillaSpeed).");
+        super(Meteorist.CATEGORY, "z-speed", "Speed bypass for Grim/SpaceTime (VanillaSpeed / LowHop / Strafe).");
     }
 
     @Override
     public void onActivate() {
-        burstCounter = 0;
-        pauseCounter = 0;
-        originalSlot = -1;
-    }
-
-    @Override
-    public void onDeactivate() {
-        releaseSlot();
+        tickCounter = 0;
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
 
-        if (mode.get() == Mode.PlayerHeadJump) {
-            handlePlayerHeadJump();
-        } else if (mode.get() == Mode.VanillaSpeed) {
-            handleVanillaSpeed();
-        } else if (mode.get() == Mode.Bhop) {
-            if (mc.player.onGround() && mc.player.input.hasForwardImpulse()) {
-                mc.options.keyJump.setDown(true);
-            }
+        switch (mode.get()) {
+            case VanillaSpeed -> handleVanillaSpeed();
+            case LowHop -> handleLowHop();
+            case Strafe -> handleStrafe();
         }
     }
 
     // ==========================================================
-    // РЕЖИМ 1: PLAYER HEAD JUMP
-    // ==========================================================
-    private void handlePlayerHeadJump() {
-        if (pauseCounter > 0) {
-            pauseCounter--;
-            return;
-        }
-
-        // Ищем голову в хотбаре (fallback — любой блок)
-        int headSlot = InvUtils.findInHotbar(stack -> stack.getItem() instanceof BlockItem &&
-                stack.getItem().toString().contains("head")).slot();
-
-        if (headSlot == -1) {
-            headSlot = InvUtils.findInHotbar(stack -> stack.getItem() instanceof BlockItem).slot();
-            if (headSlot == -1) return;
-        }
-
-        if (originalSlot == -1) originalSlot = mc.player.getInventory().getSelectedSlot();
-
-        if (headSlot != mc.player.getInventory().getSelectedSlot()) {
-            mc.player.getInventory().setSelectedSlot(headSlot);
-            mc.getConnection().send(new ServerboundSetCarriedItemPacket(headSlot));
-        }
-
-        BlockPos targetPos;
-        Direction face = Direction.UP;
-        Vec3 hitVec;
-
-        if (!mc.player.onGround()) {
-            // В воздухе — ставим под ноги (на уровень Y - 0.1)
-            targetPos = BlockPos.containing(mc.player.getX(), mc.player.getY() - 0.1, mc.player.getZ());
-        } else {
-            // На земле — ставим вперёд
-            targetPos = mc.player.blockPosition().relative(mc.player.getDirection());
-        }
-
-        BlockPos support = findSupportBlock(targetPos);
-        if (support == null) {
-            restoreSlot();
-            return;
-        }
-
-        hitVec = new Vec3(support.getX() + 0.5, support.getY() + 1.0, support.getZ() + 0.5);
-        BlockHitResult hitResult = new BlockHitResult(hitVec, face, support, false);
-        mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, hitResult);
-        // Свинг не отправляем — в 1.21.8 сервер сам проигрывает анимацию при useItemOn
-
-        if (mc.player.onGround()) {
-            mc.options.keyJump.setDown(true);
-        }
-
-        if (burstCounter % 2 == 0) {
-            restoreSlot();
-        }
-
-        burstCounter++;
-        if (burstCounter >= jumpBurst.get()) {
-            burstCounter = 0;
-            pauseCounter = pauseTicks.get();
-            restoreSlot();
-        }
-    }
-
-    private BlockPos findSupportBlock(BlockPos target) {
-        BlockPos[] offsets = {target.below(), target.north(), target.south(), target.east(), target.west()};
-        for (BlockPos pos : offsets) {
-            if (mc.level.getBlockState(pos).isSolid()) {
-                return pos;
-            }
-        }
-        return null;
-    }
-
-    private void restoreSlot() {
-        if (originalSlot != -1 && mc.player != null
-                && originalSlot != mc.player.getInventory().getSelectedSlot()) {
-            mc.player.getInventory().setSelectedSlot(originalSlot);
-            mc.getConnection().send(new ServerboundSetCarriedItemPacket(originalSlot));
-        }
-        originalSlot = -1;
-    }
-
-    private void releaseSlot() {
-        if (originalSlot != -1 && mc.player != null) {
-            restoreSlot();
-        }
-    }
-
-    // ==========================================================
-    // РЕЖИМ 2: VANILLA SPEED
+    // РЕЖИМ 1: VANILLA SPEED (пакетный спид из Disabler)
     // ==========================================================
     private void handleVanillaSpeed() {
-        if (mc.player.onGround() && mc.player.input.hasForwardImpulse()) {
-            double dx = mc.player.getX() + mc.player.getDeltaMovement().x * distancePerPacket.get();
-            double dy = mc.player.getY();
-            double dz = mc.player.getZ() + mc.player.getDeltaMovement().z * distancePerPacket.get();
+        tickCounter++;
+        if (tickCounter < packetInterval.get()) return;
+        tickCounter = 0;
 
-            // 5-аргументный конструктор (double, double, double, boolean, boolean)
-            mc.getConnection().send(new ServerboundMovePlayerPacket.Pos(
-                    dx, dy, dz,
-                    mc.player.onGround(),
-                    mc.player.horizontalCollision
-            ));
-        }
+        if (!mc.player.onGround() || !mc.player.input.hasForwardImpulse()) return;
+
+        double dx = mc.player.getX() + mc.player.getDeltaMovement().x * distancePerPacket.get();
+        double dy = mc.player.getY();
+        double dz = mc.player.getZ() + mc.player.getDeltaMovement().z * distancePerPacket.get();
+
+        mc.getConnection().send(new ServerboundMovePlayerPacket.Pos(
+                dx, dy, dz,
+                mc.player.onGround(),
+                mc.player.horizontalCollision
+        ));
+    }
+
+    // ==========================================================
+    // РЕЖИМ 2: LOW HOP (низкие прыжки — меньше время в воздухе)
+    // ==========================================================
+    private void handleLowHop() {
+        if (!mc.player.onGround() || !mc.player.input.hasForwardImpulse()) return;
+
+        // Вместо полноценного прыжка (0.42) задаём меньшую вертикальную скорость
+        mc.player.setDeltaMovement(
+                mc.player.getDeltaMovement().x,
+                hopHeight.get(),
+                mc.player.getDeltaMovement().z
+        );
+        mc.player.hasImpulse = true; // заставляем физику применить изменение
+    }
+
+    // ==========================================================
+    // РЕЖИМ 3: STRAFE (ускорение в воздухе, не ломает ванильную физику)
+    // ==========================================================
+    private void handleStrafe() {
+        if (mc.player.onGround()) return;
+        if (mc.player.getDeltaMovement().y >= 0) return; // только на падении
+
+        // Ускоряем горизонтальное движение, сохраняя ванильное вертикальное
+        double boost = strafeBoost.get();
+        mc.player.setDeltaMovement(
+                mc.player.getDeltaMovement().x * boost,
+                mc.player.getDeltaMovement().y,
+                mc.player.getDeltaMovement().z * boost
+        );
+        mc.player.hasImpulse = true;
     }
 }
