@@ -141,6 +141,9 @@ public class Meteorist extends MeteorAddon {
         Modules.get().add(new ZAutoTotem());
         Modules.get().add(new ZKillaura());
         Modules.get().add(new ZoomPlus());
+        Modules.get().add(new ZFly());
+        Modules.get().add(new ZSpeed());
+        Modules.get().add(new ZStrafe());
 
         // Dev modules
         Modules.get().add(new DocsGenerator());
