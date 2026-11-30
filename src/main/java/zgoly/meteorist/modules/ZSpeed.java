@@ -3,78 +3,83 @@ package zgoly.meteorist.modules;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 import zgoly.meteorist.Meteorist;
 
 public class ZSpeed extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
     public enum Mode {
-        VanillaSpeed,
-        LowHop,
-        Strafe
+        ShulkerHighJump,
+        WaterSpeed,
+        SpectateBypass
     }
 
     private final Setting<Mode> mode = sgGeneral.add(new EnumSetting.Builder<Mode>()
             .name("mode")
-            .description("VanillaSpeed — пакетный спид. LowHop — низкие прыжки. Strafe — ускорение в воздухе.")
-            .defaultValue(Mode.VanillaSpeed)
+            .description("ShulkerHighJump — прыжок с шалкером. WaterSpeed — ускорение в воде. SpectateBypass — полёт после смерти.")
+            .defaultValue(Mode.ShulkerHighJump)
             .build()
     );
 
-    // --- VanillaSpeed ---
-    private final Setting<Double> distancePerPacket = sgGeneral.add(new DoubleSetting.Builder()
-            .name("distance-per-packet")
-            .description("Дистанция за один пакет (VanillaSpeed).")
-            .defaultValue(10.0)
-            .min(1.0)
-            .sliderMax(20.0)
-            .visible(() -> mode.get() == Mode.VanillaSpeed)
-            .build()
-    );
-
-    private final Setting<Integer> packetInterval = sgGeneral.add(new IntSetting.Builder()
-            .name("packet-interval")
-            .description("Слать пакет каждый N-й тик (VanillaSpeed). 1 = каждый тик.")
+    // --- ShulkerHighJump ---
+    private final Setting<Integer> shulkerPlaceDelay = sgGeneral.add(new IntSetting.Builder()
+            .name("shulker-place-delay")
+            .description("Задержка между установкой шалкера и прыжком (в тиках).")
             .defaultValue(1)
             .min(1)
-            .sliderMax(5)
-            .visible(() -> mode.get() == Mode.VanillaSpeed)
+            .sliderMax(3)
+            .visible(() -> mode.get() == Mode.ShulkerHighJump)
             .build()
     );
 
-    // --- LowHop ---
-    private final Setting<Double> hopHeight = sgGeneral.add(new DoubleSetting.Builder()
-            .name("hop-height")
-            .description("Высота низкого прыжка (LowHop). 0.0 = без прыжка, 0.42 = ванильный прыжок.")
-            .defaultValue(0.12)
-            .min(0.0)
-            .sliderMax(0.42)
-            .visible(() -> mode.get() == Mode.LowHop)
-            .build()
-    );
-
-    // --- Strafe ---
-    private final Setting<Double> strafeBoost = sgGeneral.add(new DoubleSetting.Builder()
-            .name("strafe-boost")
-            .description("Множитель ускорения в воздухе (Strafe).")
-            .defaultValue(1.08)
+    // --- WaterSpeed ---
+    private final Setting<Double> waterBoost = sgGeneral.add(new DoubleSetting.Builder()
+            .name("water-boost")
+            .description("Множитель скорости в воде.")
+            .defaultValue(1.4)
             .min(1.0)
-            .sliderMax(1.3)
-            .visible(() -> mode.get() == Mode.Strafe)
+            .sliderMax(2.0)
+            .visible(() -> mode.get() == Mode.WaterSpeed)
+            .build()
+    );
+
+    // --- SpectateBypass ---
+    private final Setting<Integer> spectateWindow = sgGeneral.add(new IntSetting.Builder()
+            .name("spectate-window")
+            .description("Сколько тиков после респавна пытаться использовать баг (SpectateBypass).")
+            .defaultValue(40)
+            .min(20)
+            .sliderMax(100)
+            .visible(() -> mode.get() == Mode.SpectateBypass)
             .build()
     );
 
     private int tickCounter = 0;
+    private int shulkerWait = 0;
+    private int spectateTicks = 0;
+    private boolean waitingForShulker = false;
 
     public ZSpeed() {
-        super(Meteorist.CATEGORY, "z-speed", "Speed bypass for Grim/SpaceTime (VanillaSpeed / LowHop / Strafe).");
+        super(Meteorist.CATEGORY, "z-speed", "Grim bypass attempts via item/state exploits.");
     }
 
     @Override
     public void onActivate() {
         tickCounter = 0;
+        shulkerWait = 0;
+        spectateTicks = 0;
+        waitingForShulker = false;
     }
 
     @EventHandler
@@ -82,66 +87,102 @@ public class ZSpeed extends Module {
         if (mc.player == null || mc.level == null) return;
 
         switch (mode.get()) {
-            case VanillaSpeed -> handleVanillaSpeed();
-            case LowHop -> handleLowHop();
-            case Strafe -> handleStrafe();
+            case ShulkerHighJump -> handleShulkerHighJump();
+            case WaterSpeed -> handleWaterSpeed();
+            case SpectateBypass -> handleSpectateBypass();
         }
     }
 
     // ==========================================================
-    // РЕЖИМ 1: VANILLA SPEED (без изменений)
+    // 1. SHULKER HIGH JUMP (изменение коллизии через шалкер)
     // ==========================================================
-    private void handleVanillaSpeed() {
-        tickCounter++;
-        if (tickCounter < packetInterval.get()) return;
-        tickCounter = 0;
+    private void handleShulkerHighJump() {
+        if (!mc.player.onGround()) {
+            // Ждём, пока шалкер установится, затем прыгаем
+            if (waitingForShulker) {
+                if (shulkerWait > 0) {
+                    shulkerWait--;
+                } else {
+                    mc.player.jumpFromGround();
+                    waitingForShulker = false;
+                }
+            }
+            return;
+        }
 
-        if (!mc.player.onGround() || !mc.player.input.hasForwardImpulse()) return;
+        if (!mc.player.input.hasForwardImpulse()) return;
 
-        double dx = mc.player.getX() + mc.player.getDeltaMovement().x * distancePerPacket.get();
-        double dy = mc.player.getY();
-        double dz = mc.player.getZ() + mc.player.getDeltaMovement().z * distancePerPacket.get();
+        // Ищем шалкер в хотбаре
+        int shulkerSlot = InvUtils.findInHotbar(stack -> stack.is(Items.SHULKER_BOX)).slot();
+        if (shulkerSlot == -1) return;
 
-        mc.getConnection().send(new ServerboundMovePlayerPacket.Pos(
-                dx, dy, dz,
-                mc.player.onGround(),
-                mc.player.horizontalCollision
-        ));
+        // Свитч на шалкер через InvUtils (синхронизирует слот без крашей)
+        InvUtils.swap(shulkerSlot, true);
+
+        // Ставим шалкер вперёд-вниз, чтобы создать «ступеньку»
+        BlockPos forward = mc.player.blockPosition().relative(mc.player.getDirection());
+        BlockPos support = findSupportBlock(forward);
+        if (support != null) {
+            Vec3 hitVec = new Vec3(support.getX() + 0.5, support.getY() + 1.0, support.getZ() + 0.5);
+            BlockHitResult hitResult = new BlockHitResult(hitVec, Direction.UP, support, false);
+            mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, hitResult);
+        }
+
+        InvUtils.swapBack();
+
+        // Начинаем ожидание перед прыжком
+        waitingForShulker = true;
+        shulkerWait = shulkerPlaceDelay.get();
+    }
+
+    private BlockPos findSupportBlock(BlockPos target) {
+        BlockPos[] offsets = {target.below(), target.north(), target.south(), target.east(), target.west()};
+        for (BlockPos pos : offsets) {
+            if (mc.level.getBlockState(pos).isSolid()) {
+                return pos;
+            }
+        }
+        return null;
     }
 
     // ==========================================================
-    // РЕЖИМ 2: LOW HOP (исправлено через jumpFromGround)
+    // 2. WATER SPEED (эксплуатация водной физики FunTime)
     // ==========================================================
-    private void handleLowHop() {
-        if (!mc.player.onGround() || !mc.player.input.hasForwardImpulse()) return;
+    private void handleWaterSpeed() {
+        if (!mc.player.isInWater()) return;
 
-        // jumpFromGround() сам выставляет внутренний флаг импульса (hasImpulse),
-        // который в 1.21.8 стал protected и недоступен напрямую.
-        mc.player.jumpFromGround();
-
-        // Сразу после прыжка корректируем вертикальную скорость до нужной высоты.
-        // Горизонтальную оставляем как есть.
-        mc.player.setDeltaMovement(
-                mc.player.getDeltaMovement().x,
-                hopHeight.get(),
-                mc.player.getDeltaMovement().z
-        );
-    }
-
-    // ==========================================================
-    // РЕЖИМ 3: STRAFE (без hasImpulse — клиент применит движение сам)
-    // ==========================================================
-    private void handleStrafe() {
-        if (mc.player.onGround()) return;
-        if (mc.player.getDeltaMovement().y >= 0) return; // только на падении
-
-        // Ускоряем горизонтальное движение. Клиент отправит обновлённую позицию
-        // на следующем тике, и сервер увидит её как обычное перемещение.
-        double boost = strafeBoost.get();
+        // Ускоряем горизонтальное движение в воде.
+        // Grim может не полностью симулировать коллизии в воде, особенно у стен.
+        double boost = waterBoost.get();
         mc.player.setDeltaMovement(
                 mc.player.getDeltaMovement().x * boost,
                 mc.player.getDeltaMovement().y,
                 mc.player.getDeltaMovement().z * boost
         );
+    }
+
+    // ==========================================================
+    // 3. SPECTATE BYPASS (полёт после смерти)
+    // ==========================================================
+    private void handleSpectateBypass() {
+        // Если игрок только что возродился (или умер), даём окно для полёта
+        if (mc.player.isDeadOrDying()) {
+            spectateTicks = spectateWindow.get();
+            return;
+        }
+
+        if (spectateTicks > 0) {
+            // В этом окне Grim может игнорировать проверки движения.
+            // Позволяем игроку лететь вперёд с небольшой вертикальной поддержкой.
+            if (mc.player.input.hasForwardImpulse()) {
+                Vec3 look = mc.player.getLookAngle();
+                mc.player.setDeltaMovement(
+                        look.x * 0.5,
+                        0.1, // небольшая компенсация гравитации
+                        look.z * 0.5
+                );
+            }
+            spectateTicks--;
+        }
     }
 }
