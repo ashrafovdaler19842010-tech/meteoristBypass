@@ -1,195 +1,275 @@
 package zgoly.meteorist.modules;
 
-import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import zgoly.meteorist.Meteorist;
 
+import java.util.Comparator;
 import java.util.List;
 
 public class ZSpeed extends Module {
-    private final SettingGroup sgBoat = settings.createGroup("Boat Inertia");
-    private final SettingGroup sgTeleport = settings.createGroup("Teleport Save");
+    private final SettingGroup sgOrbit = settings.createGroup("Orbit & Charge");
+    private final SettingGroup sgMount = settings.createGroup("Auto Mount");
+    private final SettingGroup sgFly = settings.createGroup("Boat Fly (Vertical)");
 
-    // ===== Boat Inertia =====
-    private final Setting<Boolean> boatInertia = sgBoat.add(new BoolSetting.Builder()
-            .name("boat-inertia").description("Накапливать скорость на лодке / над ней.")
+    // ===== Orbit & Charge =====
+    private final Setting<Boolean> enabled = sgOrbit.add(new BoolSetting.Builder()
+            .name("enabled").description("Включить орбитальный разгон лодки.")
             .defaultValue(true).build());
 
-    private final Setting<Double> boatScanRadius = sgBoat.add(new DoubleSetting.Builder()
-            .name("boat-scan-radius").description("Радиус поиска лодки.")
-            .defaultValue(4.0).min(1.0).sliderMax(8.0)
-            .visible(boatInertia::get).build());
+    private final Setting<Double> scanRadius = sgOrbit.add(new DoubleSetting.Builder()
+            .name("scan-radius").description("Радиус поиска лодки.")
+            .defaultValue(5.0).min(2.0).sliderMax(8.0).build());
 
-    private final Setting<Double> inertiaGain = sgBoat.add(new DoubleSetting.Builder()
-            .name("inertia-gain").description("Скорость накопления импульса за тик (блоков/тик).")
-            .defaultValue(0.02).min(0.005).sliderMax(0.05)
-            .visible(boatInertia::get).build());
+    private final Setting<Double> orbitRadius = sgOrbit.add(new DoubleSetting.Builder()
+            .name("orbit-radius").description("Радиус кручения вокруг лодки.")
+            .defaultValue(1.8).min(0.8).sliderMax(3.0).build());
 
-    private final Setting<Double> maxInertia = sgBoat.add(new DoubleSetting.Builder()
-            .name("max-inertia").description("Максимальная накопленная скорость (блоков/тик).")
-            .defaultValue(0.8).min(0.2).sliderMax(1.5)
-            .visible(boatInertia::get).build());
+    private final Setting<Double> orbitSpeed = sgOrbit.add(new DoubleSetting.Builder()
+            .name("orbit-speed").description("Скорость движения по орбите (блоков/тик).")
+            .defaultValue(0.35).min(0.15).sliderMax(0.7).build());
 
-    // ===== Teleport Save =====
-    private final Setting<Boolean> teleportSave = sgTeleport.add(new BoolSetting.Builder()
-            .name("teleport-save").description("Сохранять скорость и прыжок при телепортации.")
+    private final Setting<Double> chargePerTick = sgOrbit.add(new DoubleSetting.Builder()
+            .name("charge-per-tick").description("Сколько скорости накапливается за тик на орбите.")
+            .defaultValue(0.04).min(0.01).sliderMax(0.1).build());
+
+    private final Setting<Double> maxCharge = sgOrbit.add(new DoubleSetting.Builder()
+            .name("max-charge").description("Максимальный накопленный горизонтальный импульс (блоков/тик).")
+            .defaultValue(0.9).min(0.3).sliderMax(1.5).build());
+
+    // ===== Auto Mount =====
+    private final Setting<Boolean> autoMount = sgMount.add(new BoolSetting.Builder()
+            .name("auto-mount").description("Автоматически садиться в лодку, когда заряд полон.")
             .defaultValue(true).build());
 
-    private final Setting<Boolean> onlyInVehicle = sgTeleport.add(new BoolSetting.Builder()
-            .name("only-in-vehicle").description("Работать только если телепорт происходит в лодке (Grim не ресетит velocity транспорта).")
-            .defaultValue(false)
-            .visible(teleportSave::get).build());
+    private final Setting<Double> mountThreshold = sgMount.add(new DoubleSetting.Builder()
+            .name("mount-threshold").description("Порог заряда (0–1), после которого садимся в лодку.")
+            .defaultValue(0.9).min(0.5).sliderMax(1.0)
+            .visible(autoMount::get).build());
 
-    private final Setting<Integer> restoreDelay = sgTeleport.add(new IntSetting.Builder()
-            .name("restore-delay").description("Задержка перед восстановлением скорости (тики). 0 = сразу.")
-            .defaultValue(1).min(0).sliderMax(10)
-            .visible(teleportSave::get).build());
+    private final Setting<Integer> mountDelay = sgMount.add(new IntSetting.Builder()
+            .name("mount-delay").description("Задержка перед посадкой после достижения порога (тики).")
+            .defaultValue(2).min(0).sliderMax(10)
+            .visible(autoMount::get).build());
+
+    // ===== Fly =====
+    private final Setting<Boolean> boatFly = sgFly.add(new BoolSetting.Builder()
+            .name("boat-fly").description("Позволяет лодке летать вверх при нажатии пробела.")
+            .defaultValue(false).build());
+
+    private final Setting<Double> flySpeed = sgFly.add(new DoubleSetting.Builder()
+            .name("fly-speed").description("Вертикальная скорость полёта (блоков/тик).")
+            .defaultValue(0.4).min(0.1).sliderMax(1.0)
+            .visible(boatFly::get).build());
+
+    private final Setting<Boolean> slowFalling = sgFly.add(new BoolSetting.Builder()
+            .name("slow-falling").description("Не падать, когда не летишь вверх.")
+            .defaultValue(true).visible(boatFly::get).build());
 
     // ===== State =====
-    private double boatBufferX = 0, boatBufferZ = 0;
-    private double savedX = 0, savedY = 0, savedZ = 0;
-    private boolean savedOnGround = false;
-    private boolean hasSaved = false;
-    private int restoreTimer = 0;
+    private double chargeX = 0, chargeZ = 0;
+    private double orbitAngle = 0;
+    private boolean orbitInit = false;
+    private int mountTimer = 0;
+    private boolean pendingMount = false;
 
     public ZSpeed() {
-        super(Meteorist.CATEGORY, "z-speed", "Сохранение скорости/прыжка + инерция на лодке.");
+        super(Meteorist.CATEGORY, "z-speed", "Boat orbit charge → auto-mount → boat fly.");
     }
 
     @Override
     public void onActivate() {
-        boatBufferX = 0; boatBufferZ = 0;
-        savedX = 0; savedY = 0; savedZ = 0;
-        savedOnGround = false;
-        hasSaved = false;
-        restoreTimer = 0;
+        reset();
     }
 
     @Override
     public void onDeactivate() {
-        boatBufferX = 0; boatBufferZ = 0;
-        hasSaved = false;
-        restoreTimer = 0;
+        reset();
+    }
+
+    private void reset() {
+        chargeX = 0; chargeZ = 0;
+        orbitAngle = 0;
+        orbitInit = false;
+        mountTimer = 0;
+        pendingMount = false;
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
+        if (!enabled.get()) return;
 
-        // 1. Телепорт: если есть сохранение и таймер отработал — восстанавливаем
-        if (hasSaved) {
-            if (restoreTimer > 0) {
-                restoreTimer--;
-            } else {
-                applySavedVelocity();
-                hasSaved = false;
-            }
+        // Если уже сидим в лодке — только опциональный флай
+        if (mc.player.isPassenger()) {
+            if (boatFly.get()) handleBoatFly();
+            return;
         }
 
-        // 2. Инерция на лодке
-        if (boatInertia.get()) handleBoatInertia();
-    }
-
-    /**
-     * Перехватываем пакет телепортации ДО того, как клиент применит новую позицию.
-     * В этот момент у игрока ещё старая скорость и состояние onGround.
-     */
-    @EventHandler
-    private void onPacketReceive(PacketEvent.Receive event) {
-        if (!teleportSave.get()) return;
-        if (mc.player == null) return;
-        if (!(event.packet instanceof ClientboundPlayerPositionPacket)) return;
-
-        // Если нужно — проверяем, что мы в транспорте
-        if (onlyInVehicle.get() && !mc.player.isPassenger()) return;
-
-        // Сохраняем текущее состояние
-        Vec3 v = mc.player.getDeltaMovement();
-        savedX = v.x;
-        savedY = v.y;
-        savedZ = v.z;
-        savedOnGround = mc.player.onGround();
-        hasSaved = true;
-        restoreTimer = restoreDelay.get();
-
-        // Сбрасываем накопленную инерцию лодки, чтобы не удвоить скорость после ТП
-        boatBufferX = 0;
-        boatBufferZ = 0;
-    }
-
-    private void applySavedVelocity() {
-        if (mc.player == null) return;
-
-        // Восстанавливаем скорость
-        mc.player.setDeltaMovement(savedX, savedY, savedZ);
-
-        // Восстанавливаем "прыжок", если игрок был на земле
-        if (savedOnGround) {
-            // Принудительно ставим onGround = true, чтобы клиент считал, что можно прыгать
-            mc.player.setOnGround(true);
-        }
-    }
-
-    // ==========================================================
-    // BOAT INERTIA
-    // ==========================================================
-    private void handleBoatInertia() {
-        Entity boat = findBoatNearby(boatScanRadius.get());
+        // Ищем лодку
+        Entity boat = findNearestBoat(scanRadius.get());
         if (boat == null) return;
 
-        // Накапливаем инерцию, пока игрок в лодке или над ней
-        boolean inBoat = mc.player.isPassenger() && mc.player.getVehicle() == boat;
-        boolean aboveBoat = !mc.player.isPassenger() && isPlayerAboveBoat(boat);
-
-        if (!inBoat && !aboveBoat) return;
-
-        // Направление взгляда (горизонтальное)
-        Vec3 look = mc.player.getLookAngle();
-        double len = Math.sqrt(look.x * look.x + look.z * look.z);
-        if (len < 0.01) return;
-
-        double dirX = look.x / len;
-        double dirZ = look.z / len;
-
-        // Накапливаем импульс
-        boatBufferX += dirX * inertiaGain.get();
-        boatBufferZ += dirZ * inertiaGain.get();
-
-        // Ограничиваем максимальную накопленную скорость
-        double bufferedSpeed = Math.sqrt(boatBufferX * boatBufferX + boatBufferZ * boatBufferZ);
-        if (bufferedSpeed > maxInertia.get()) {
-            double scale = maxInertia.get() / bufferedSpeed;
-            boatBufferX *= scale;
-            boatBufferZ *= scale;
+        // Если заряд полон и авто-посадка включена — планируем посадку
+        double chargeLevel = getChargeLevel();
+        if (autoMount.get() && chargeLevel >= mountThreshold.get()) {
+            if (!pendingMount) {
+                pendingMount = true;
+                mountTimer = mountDelay.get();
+            } else if (mountTimer > 0) {
+                mountTimer--;
+            } else {
+                tryMount(boat);
+                return;
+            }
+        } else {
+            pendingMount = false;
         }
 
-        // Применяем к игроку (или к лодке, если сидим в ней)
-        if (inBoat) {
-            // Если сидим в лодке — ускоряем саму лодку
-            Vec3 boatVel = boat.getDeltaMovement();
-            boat.setDeltaMovement(
-                    boatVel.x + boatBufferX * 0.1,
-                    boatVel.y,
-                    boatVel.z + boatBufferZ * 0.1
-            );
+        // Крутимся вокруг лодки и накапливаем заряд
+        if (mc.player.onGround()) {
+            // На земле — инициализируем угол и прыгаем, если движемся вперёд
+            if (mc.player.input.hasForwardImpulse() && isBoatInFront(boat)) {
+                initOrbitAngle(boat);
+                mc.player.jumpFromGround();
+            }
+            return;
+        }
+
+        // В воздухе — орбита
+        orbitAroundBoat(boat);
+    }
+
+    // ==========================================================
+    // ORBIT & CHARGE
+    // ==========================================================
+    private void initOrbitAngle(Entity boat) {
+        Vec3 bp = boat.position();
+        Vec3 pp = mc.player.position();
+        double dx = pp.x - bp.x;
+        double dz = pp.z - bp.z;
+        if (Math.sqrt(dx * dx + dz * dz) < 0.2) {
+            Vec3 look = mc.player.getLookAngle();
+            orbitAngle = Math.atan2(look.z, look.x);
         } else {
-            // Если над лодкой — ускоряем игрока
-            Vec3 pv = mc.player.getDeltaMovement();
-            mc.player.setDeltaMovement(pv.x + boatBufferX * 0.1, pv.y, pv.z + boatBufferZ * 0.1);
+            orbitAngle = Math.atan2(dz, dx);
+        }
+        orbitInit = true;
+    }
+
+    private void orbitAroundBoat(Entity boat) {
+        if (!orbitInit) initOrbitAngle(boat);
+
+        Vec3 bp = boat.position();
+        Vec3 pp = mc.player.position();
+        double dx = pp.x - bp.x;
+        double dz = pp.z - bp.z;
+        double dist = Math.sqrt(dx * dx + dz * dz);
+
+        // Продвигаем угол по орбите
+        double angularSpeed = orbitSpeed.get() / Math.max(orbitRadius.get(), 0.5);
+        orbitAngle += angularSpeed;
+
+        // Целевая точка на орбите
+        double targetX = bp.x + Math.cos(orbitAngle) * orbitRadius.get();
+        double targetZ = bp.z + Math.sin(orbitAngle) * orbitRadius.get();
+
+        // Вектор к целевой точке
+        double vx = targetX - pp.x;
+        double vz = targetZ - pp.z;
+
+        // Ограничиваем шаг
+        double stepLen = Math.sqrt(vx * vx + vz * vz);
+        double maxStep = orbitSpeed.get();
+        if (stepLen > maxStep && stepLen > 1e-6) {
+            vx = vx / stepLen * maxStep;
+            vz = vz / stepLen * maxStep;
+        }
+
+        // Мягкая коррекция радиуса
+        if (dist > 0.01) {
+            double radialError = dist - orbitRadius.get();
+            vx += (dx / dist) * radialError * -0.3;
+            vz += (dz / dist) * radialError * -0.3;
+        }
+
+        // Применяем движение
+        Vec3 vel = mc.player.getDeltaMovement();
+        mc.player.setDeltaMovement(vx, vel.y, vz);
+
+        // Накапливаем заряд в направлении текущего движения
+        double moveLen = Math.sqrt(vx * vx + vz * vz);
+        if (moveLen > 0.01) {
+            chargeX += (vx / moveLen) * chargePerTick.get();
+            chargeZ += (vz / moveLen) * chargePerTick.get();
+        }
+
+        // Ограничиваем максимальный заряд
+        double chargeMag = Math.sqrt(chargeX * chargeX + chargeZ * chargeZ);
+        if (chargeMag > maxCharge.get()) {
+            double scale = maxCharge.get() / chargeMag;
+            chargeX *= scale;
+            chargeZ *= scale;
         }
     }
 
-    private Entity findBoatNearby(double radius) {
+    private double getChargeLevel() {
+        double mag = Math.sqrt(chargeX * chargeX + chargeZ * chargeZ);
+        return mag / maxCharge.get();
+    }
+
+    // ==========================================================
+    // AUTO MOUNT
+    // ==========================================================
+    private void tryMount(Entity boat) {
+        // Проверяем дистанцию — садиться можно только в пределах досягаемости
+        if (mc.player.distanceTo(boat) > 3.5) return;
+        mc.player.startRiding(boat, true);
+
+        // После посадки переносим заряд на лодку
+        Vec3 boatVel = boat.getDeltaMovement();
+        boat.setDeltaMovement(
+                boatVel.x + chargeX,
+                boatVel.y,
+                boatVel.z + chargeZ
+        );
+
+        // Сбрасываем заряд
+        chargeX = 0;
+        chargeZ = 0;
+        pendingMount = false;
+        orbitInit = false;
+    }
+
+    // ==========================================================
+    // BOAT FLY
+    // ==========================================================
+    private void handleBoatFly() {
+        Entity vehicle = mc.player.getVehicle();
+        if (vehicle == null) return;
+
+        Vec3 vel = vehicle.getDeltaMovement();
+        if (mc.options.keyJump.isPressed()) {
+            vehicle.setDeltaMovement(vel.x, flySpeed.get(), vel.z);
+        } else if (slowFalling.get() && vel.y < 0) {
+            vehicle.setDeltaMovement(vel.x, 0, vel.z);
+        }
+    }
+
+    // ==========================================================
+    // HELPERS
+    // ==========================================================
+    private Entity findNearestBoat(double radius) {
         AABB aabb = mc.player.getBoundingBox().inflate(radius);
         List<Entity> boats = mc.level.getEntitiesOfClass(Entity.class, aabb, this::isBoatEntity);
-        return boats.isEmpty() ? null : boats.get(0);
+        if (boats.isEmpty()) return null;
+        boats.sort(Comparator.comparingDouble(e -> e.distanceToSqr(mc.player)));
+        return boats.get(0);
     }
 
     private boolean isBoatEntity(Entity e) {
@@ -197,10 +277,9 @@ public class ZSpeed extends Module {
         return n.contains("boat") || n.contains("raft");
     }
 
-    private boolean isPlayerAboveBoat(Entity boat) {
-        double dx = mc.player.getX() - boat.getX();
-        double dz = mc.player.getZ() - boat.getZ();
-        double horiz = Math.sqrt(dx * dx + dz * dz);
-        return horiz < 2.0 && mc.player.getY() > boat.getY() + 0.2;
+    private boolean isBoatInFront(Entity boat) {
+        Vec3 look = mc.player.getLookAngle();
+        Vec3 to = boat.position().subtract(mc.player.position());
+        return (look.x * to.x + look.z * to.z) > 0;
     }
 }
