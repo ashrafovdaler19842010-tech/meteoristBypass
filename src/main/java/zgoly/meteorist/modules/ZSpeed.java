@@ -77,6 +77,7 @@ public class ZSpeed extends Module {
     private boolean orbitInit = false;
     private int mountTimer = 0;
     private boolean pendingMount = false;
+    private boolean pendingVelocityApply = false;
 
     public ZSpeed() {
         super(Meteorist.CATEGORY, "z-speed", "Boat orbit charge → auto-mount → boat fly.");
@@ -98,12 +99,32 @@ public class ZSpeed extends Module {
         orbitInit = false;
         mountTimer = 0;
         pendingMount = false;
+        pendingVelocityApply = false;
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
         if (!enabled.get()) return;
+
+        // ===== Отложенное применение скорости после посадки =====
+        // Ждём один тик, чтобы сервер подтвердил посадку и Grim обновил своё состояние.
+        if (pendingVelocityApply) {
+            if (mc.player.isPassenger()) {
+                Entity vehicle = mc.player.getVehicle();
+                if (vehicle != null) {
+                    Vec3 boatVel = vehicle.getDeltaMovement();
+                    vehicle.setDeltaMovement(
+                            boatVel.x + chargeX,
+                            boatVel.y,
+                            boatVel.z + chargeZ
+                    );
+                }
+            }
+            pendingVelocityApply = false;
+            chargeX = 0;
+            chargeZ = 0;
+        }
 
         // Если уже сидим в лодке — только опциональный флай
         if (mc.player.isPassenger()) {
@@ -229,19 +250,17 @@ public class ZSpeed extends Module {
     private void tryMount(Entity boat) {
         // Проверяем дистанцию — садиться можно только в пределах досягаемости
         if (mc.player.distanceTo(boat) > 3.5) return;
+
+        // Садимся. Пакет посадки уходит на сервер.
+        // Скорость НЕ трогаем здесь — иначе BadPacket (Grim видит управление
+        // транспортом до подтверждения посадки).
         mc.player.startRiding(boat, true, true);
 
-        // После посадки переносим заряд на лодку
-        Vec3 boatVel = boat.getDeltaMovement();
-        boat.setDeltaMovement(
-                boatVel.x + chargeX,
-                boatVel.y,
-                boatVel.z + chargeZ
-        );
+        // Откладываем применение заряда на следующий тик,
+        // когда сервер подтвердит посадку и Grim обновит состояние.
+        pendingVelocityApply = true;
 
-        // Сбрасываем заряд
-        chargeX = 0;
-        chargeZ = 0;
+        // Сбрасываем орбиту, но НЕ заряд — он применится на следующем тике.
         pendingMount = false;
         orbitInit = false;
     }
