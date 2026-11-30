@@ -1,9 +1,11 @@
 package zgoly.meteorist.modules;
 
+import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -14,73 +16,124 @@ import java.util.List;
 
 public class ZSpeed extends Module {
     private final SettingGroup sgOrbit = settings.createGroup("Orbit & Charge");
-    private final SettingGroup sgMount = settings.createGroup("Auto Mount");
-    private final SettingGroup sgFly = settings.createGroup("Boat Fly (Vertical)");
+    private final SettingGroup sgTeleport = settings.createGroup("Teleport");
+    private final SettingGroup sgFly = settings.createGroup("Boat Fly");
 
     // ===== Orbit & Charge =====
     private final Setting<Boolean> enabled = sgOrbit.add(new BoolSetting.Builder()
-            .name("enabled").description("Включить орбитальный разгон лодки.")
-            .defaultValue(true).build());
+            .name("enabled")
+            .description("Включить орбитальный разгон лодки.")
+            .defaultValue(true)
+            .build());
 
     private final Setting<Double> scanRadius = sgOrbit.add(new DoubleSetting.Builder()
-            .name("scan-radius").description("Радиус поиска лодки.")
-            .defaultValue(5.0).min(2.0).sliderMax(8.0).build());
+            .name("scan-radius")
+            .description("Радиус поиска лодки.")
+            .defaultValue(5.0)
+            .min(2.0)
+            .sliderMax(8.0)
+            .build());
 
     private final Setting<Double> orbitRadius = sgOrbit.add(new DoubleSetting.Builder()
-            .name("orbit-radius").description("Радиус кручения вокруг лодки.")
-            .defaultValue(1.8).min(0.8).sliderMax(3.0).build());
+            .name("orbit-radius")
+            .description("Радиус кручения вокруг лодки.")
+            .defaultValue(1.8)
+            .min(0.8)
+            .sliderMax(3.0)
+            .build());
 
     private final Setting<Double> orbitSpeed = sgOrbit.add(new DoubleSetting.Builder()
-            .name("orbit-speed").description("Скорость движения по орбите (блоков/тик).")
-            .defaultValue(0.35).min(0.15).sliderMax(0.7).build());
+            .name("orbit-speed")
+            .description("Скорость движения по орбите (блоков/тик).")
+            .defaultValue(0.35)
+            .min(0.15)
+            .sliderMax(0.7)
+            .build());
 
     private final Setting<Double> chargePerTick = sgOrbit.add(new DoubleSetting.Builder()
-            .name("charge-per-tick").description("Сколько скорости накапливается за тик на орбите.")
-            .defaultValue(0.04).min(0.01).sliderMax(0.1).build());
+            .name("charge-per-tick")
+            .description("Сколько скорости накапливается за тик на орбите.")
+            .defaultValue(0.04)
+            .min(0.01)
+            .sliderMax(0.1)
+            .build());
 
     private final Setting<Double> maxCharge = sgOrbit.add(new DoubleSetting.Builder()
-            .name("max-charge").description("Максимальный накопленный горизонтальный импульс (блоков/тик).")
-            .defaultValue(0.9).min(0.3).sliderMax(1.5).build());
+            .name("max-charge")
+            .description("Максимальный накопленный горизонтальный импульс (блоков/тик).")
+            .defaultValue(0.9)
+            .min(0.3)
+            .sliderMax(1.5)
+            .build());
 
-    // ===== Auto Mount =====
-    private final Setting<Boolean> autoMount = sgMount.add(new BoolSetting.Builder()
-            .name("auto-mount").description("Автоматически садиться в лодку, когда заряд полон.")
-            .defaultValue(true).build());
+    // ===== Teleport =====
+    private final Setting<Boolean> autoTeleport = sgTeleport.add(new BoolSetting.Builder()
+            .name("auto-teleport")
+            .description("Автоматически выполнять /warp warden при полном заряде.")
+            .defaultValue(true)
+            .build());
 
-    private final Setting<Double> mountThreshold = sgMount.add(new DoubleSetting.Builder()
-            .name("mount-threshold").description("Порог заряда (0–1), после которого садимся в лодку.")
-            .defaultValue(0.9).min(0.5).sliderMax(1.0)
-            .visible(autoMount::get).build());
+    private final Setting<String> teleportCommand = sgTeleport.add(new StringSetting.Builder()
+            .name("teleport-command")
+            .description("Команда телепортации (без слэша).")
+            .defaultValue("warp warden")
+            .visible(autoTeleport::get)
+            .build());
 
-    private final Setting<Integer> mountDelay = sgMount.add(new IntSetting.Builder()
-            .name("mount-delay").description("Задержка перед посадкой после достижения порога (тики).")
-            .defaultValue(2).min(0).sliderMax(10)
-            .visible(autoMount::get).build());
+    private final Setting<Integer> teleportDelay = sgTeleport.add(new IntSetting.Builder()
+            .name("teleport-delay")
+            .description("Задержка перед телепортацией (тики).")
+            .defaultValue(2)
+            .min(0)
+            .sliderMax(10)
+            .visible(autoTeleport::get)
+            .build());
+
+    private final Setting<Double> mountThreshold = sgTeleport.add(new DoubleSetting.Builder()
+            .name("mount-threshold")
+            .description("Порог заряда (0–1), после которого телепортируемся.")
+            .defaultValue(0.9)
+            .min(0.5)
+            .sliderMax(1.0)
+            .visible(autoTeleport::get)
+            .build());
 
     // ===== Fly =====
     private final Setting<Boolean> boatFly = sgFly.add(new BoolSetting.Builder()
-            .name("boat-fly").description("Позволяет лодке летать вверх при нажатии пробела.")
-            .defaultValue(false).build());
+            .name("boat-fly")
+            .description("Позволяет лодке летать вверх при нажатии пробела.")
+            .defaultValue(false)
+            .build());
 
     private final Setting<Double> flySpeed = sgFly.add(new DoubleSetting.Builder()
-            .name("fly-speed").description("Вертикальная скорость полёта (блоков/тик).")
-            .defaultValue(0.4).min(0.1).sliderMax(1.0)
-            .visible(boatFly::get).build());
+            .name("fly-speed")
+            .description("Вертикальная скорость полёта (блоков/тик).")
+            .defaultValue(0.4)
+            .min(0.1)
+            .sliderMax(1.0)
+            .visible(boatFly::get)
+            .build());
 
     private final Setting<Boolean> slowFalling = sgFly.add(new BoolSetting.Builder()
-            .name("slow-falling").description("Не падать, когда не летишь вверх.")
-            .defaultValue(true).visible(boatFly::get).build());
+            .name("slow-falling")
+            .description("Не падать, когда не летишь вверх.")
+            .defaultValue(true)
+            .visible(boatFly::get)
+            .build());
 
     // ===== State =====
     private double chargeX = 0, chargeZ = 0;
     private double orbitAngle = 0;
     private boolean orbitInit = false;
-    private int mountTimer = 0;
-    private boolean pendingMount = false;
+    private int teleportTimer = 0;
+    private boolean pendingTeleport = false;
     private boolean pendingVelocityApply = false;
+    private double savedChargeX = 0, savedChargeZ = 0;
+    private int postTeleportTicks = 0;
+    private static final int POST_TELEPORT_APPLY_TICKS = 4;
 
     public ZSpeed() {
-        super(Meteorist.CATEGORY, "z-speed", "Boat orbit charge → auto-mount → boat fly.");
+        super(Meteorist.CATEGORY, "z-speed", "Boat orbit charge → auto teleport → continue speed.");
     }
 
     @Override
@@ -97,9 +150,11 @@ public class ZSpeed extends Module {
         chargeX = 0; chargeZ = 0;
         orbitAngle = 0;
         orbitInit = false;
-        mountTimer = 0;
-        pendingMount = false;
+        teleportTimer = 0;
+        pendingTeleport = false;
         pendingVelocityApply = false;
+        savedChargeX = 0; savedChargeZ = 0;
+        postTeleportTicks = 0;
     }
 
     @EventHandler
@@ -107,8 +162,17 @@ public class ZSpeed extends Module {
         if (mc.player == null || mc.level == null) return;
         if (!enabled.get()) return;
 
-        // ===== Отложенное применение скорости после посадки =====
-        // Ждём один тик, чтобы сервер подтвердил посадку и Grim обновил своё состояние.
+        // ===== Пост-телепорт: плавное применение сохранённой скорости к лодке =====
+        if (postTeleportTicks > 0) {
+            postTeleportTicks--;
+            applySavedVelocityGradually();
+            if (postTeleportTicks == 0) {
+                savedChargeX = 0;
+                savedChargeZ = 0;
+            }
+        }
+
+        // ===== Отложенное применение скорости после посадки (если без телепорта) =====
         if (pendingVelocityApply) {
             if (mc.player.isPassenger()) {
                 Entity vehicle = mc.player.getVehicle();
@@ -126,35 +190,47 @@ public class ZSpeed extends Module {
             chargeZ = 0;
         }
 
-        // Если уже сидим в лодке — только опциональный флай
+        // ===== Если уже в лодке — только опциональный флай =====
         if (mc.player.isPassenger()) {
             if (boatFly.get()) handleBoatFly();
             return;
         }
 
-        // Ищем лодку
+        // ===== Ищем лодку =====
         Entity boat = findNearestBoat(scanRadius.get());
         if (boat == null) return;
 
-        // Если заряд полон и авто-посадка включена — планируем посадку
+        // ===== Планируем телепорт при полном заряде =====
         double chargeLevel = getChargeLevel();
-        if (autoMount.get() && chargeLevel >= mountThreshold.get()) {
-            if (!pendingMount) {
-                pendingMount = true;
-                mountTimer = mountDelay.get();
-            } else if (mountTimer > 0) {
-                mountTimer--;
+        if (autoTeleport.get() && chargeLevel >= mountThreshold.get()) {
+            if (!pendingTeleport) {
+                pendingTeleport = true;
+                teleportTimer = teleportDelay.get();
+            } else if (teleportTimer > 0) {
+                teleportTimer--;
             } else {
-                tryMount(boat);
+                // Сохраняем заряд перед телепортом
+                savedChargeX = chargeX;
+                savedChargeZ = chargeZ;
+
+                // Выполняем команду телепортации
+                if (mc.player.connection != null) {
+                    mc.player.connection.sendCommand(teleportCommand.get());
+                }
+
+                // Сбрасываем заряд и орбиту
+                chargeX = 0;
+                chargeZ = 0;
+                pendingTeleport = false;
+                orbitInit = false;
                 return;
             }
         } else {
-            pendingMount = false;
+            pendingTeleport = false;
         }
 
-        // Крутимся вокруг лодки и накапливаем заряд
+        // ===== Орбита =====
         if (mc.player.onGround()) {
-            // На земле — инициализируем угол и прыгаем, если движемся вперёд
             if (mc.player.input.hasForwardImpulse() && isBoatInFront(boat)) {
                 initOrbitAngle(boat);
                 mc.player.jumpFromGround();
@@ -162,8 +238,37 @@ public class ZSpeed extends Module {
             return;
         }
 
-        // В воздухе — орбита
         orbitAroundBoat(boat);
+    }
+
+    /**
+     * Перехватываем пакет телепортации. В этот момент скорость лодки ещё не сброшена
+     * (Grim не ресетит velocity транспорта при телепортации).
+     */
+    @EventHandler
+    private void onPacketReceive(PacketEvent.Receive event) {
+        if (!(event.packet instanceof ClientboundPlayerPositionPacket)) return;
+        if (mc.player == null) return;
+
+        // Активируем пост-телепорт применение скорости
+        if (savedChargeX != 0 || savedChargeZ != 0) {
+            postTeleportTicks = POST_TELEPORT_APPLY_TICKS;
+        }
+    }
+
+    private void applySavedVelocityGradually() {
+        if (mc.player == null || !mc.player.isPassenger()) return;
+        Entity vehicle = mc.player.getVehicle();
+        if (vehicle == null) return;
+
+        // Плавно добавляем сохранённую скорость частями
+        double fraction = 1.0 / POST_TELEPORT_APPLY_TICKS;
+        Vec3 boatVel = vehicle.getDeltaMovement();
+        vehicle.setDeltaMovement(
+                boatVel.x + savedChargeX * fraction,
+                boatVel.y,
+                boatVel.z + savedChargeZ * fraction
+        );
     }
 
     // ==========================================================
@@ -242,27 +347,6 @@ public class ZSpeed extends Module {
     private double getChargeLevel() {
         double mag = Math.sqrt(chargeX * chargeX + chargeZ * chargeZ);
         return mag / maxCharge.get();
-    }
-
-    // ==========================================================
-    // AUTO MOUNT
-    // ==========================================================
-    private void tryMount(Entity boat) {
-        // Проверяем дистанцию — садиться можно только в пределах досягаемости
-        if (mc.player.distanceTo(boat) > 3.5) return;
-
-        // Садимся. Пакет посадки уходит на сервер.
-        // Скорость НЕ трогаем здесь — иначе BadPacket (Grim видит управление
-        // транспортом до подтверждения посадки).
-        mc.player.startRiding(boat, true, true);
-
-        // Откладываем применение заряда на следующий тик,
-        // когда сервер подтвердит посадку и Grim обновит состояние.
-        pendingVelocityApply = true;
-
-        // Сбрасываем орбиту, но НЕ заряд — он применится на следующем тике.
-        pendingMount = false;
-        orbitInit = false;
     }
 
     // ==========================================================
