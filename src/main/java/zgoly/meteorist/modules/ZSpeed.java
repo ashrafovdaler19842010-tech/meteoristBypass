@@ -9,7 +9,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
-import net.minecraft.network.protocol.game.ServerboundSwingPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.phys.BlockHitResult;
@@ -145,8 +144,7 @@ public class ZSpeed extends Module {
         hitVec = new Vec3(support.getX() + 0.5, support.getY() + 1.0, support.getZ() + 0.5);
         BlockHitResult hitResult = new BlockHitResult(hitVec, face, support, false);
         mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, hitResult);
-        // Явный swing-пакет (обход зависимости от SwingAnimation в 1.21.8)
-        mc.getConnection().send(new ServerboundSwingPacket(InteractionHand.MAIN_HAND));
+        // Свинг не отправляем — в 1.21.8 сервер сам проигрывает анимацию при useItemOn
 
         if (mc.player.onGround()) {
             mc.options.keyJump.setDown(true);
