@@ -229,7 +229,7 @@ public class ZSpeed extends Module {
     private void tryMount(Entity boat) {
         // Проверяем дистанцию — садиться можно только в пределах досягаемости
         if (mc.player.distanceTo(boat) > 3.5) return;
-        mc.player.startRiding(boat, true);
+        mc.player.startRiding(boat, true, true);
 
         // После посадки переносим заряд на лодку
         Vec3 boatVel = boat.getDeltaMovement();
@@ -254,7 +254,7 @@ public class ZSpeed extends Module {
         if (vehicle == null) return;
 
         Vec3 vel = vehicle.getDeltaMovement();
-        if (mc.options.keyJump.isPressed()) {
+        if (mc.options.keyJump.isDown()) {
             vehicle.setDeltaMovement(vel.x, flySpeed.get(), vel.z);
         } else if (slowFalling.get() && vel.y < 0) {
             vehicle.setDeltaMovement(vel.x, 0, vel.z);
