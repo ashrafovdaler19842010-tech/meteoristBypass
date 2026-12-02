@@ -4,7 +4,9 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import zgoly.meteorist.Meteorist;
@@ -13,93 +15,115 @@ import java.util.Comparator;
 import java.util.List;
 
 public class ZSpeed extends Module {
-    private final SettingGroup sgGeneral = settings.getDefaultGroup();
+    private final SettingGroup sgFly = settings.createGroup("Boat Fly (Velocity)");
+    private final SettingGroup sgSpider = settings.createGroup("Offhand Spider");
 
-    private final Setting<Double> scanRadius = sgGeneral.add(new DoubleSetting.Builder()
-            .name("scan-radius").description("Радиус поиска лодки.")
-            .defaultValue(3.0).min(1.0).sliderMax(5.0).build());
-
-    private final Setting<Double> flySpeed = sgGeneral.add(new DoubleSetting.Builder()
-            .name("fly-speed").description("Скорость полета.")
-            .defaultValue(0.5).min(0.1).sliderMax(1.0).build());
-
-    private final Setting<Boolean> carryBoat = sgGeneral.add(new BoolSetting.Builder()
-            .name("carry-boat").description("Принудительно тащить лодку за собой (на голове).")
+    // ===== Boat Fly =====
+    private final Setting<Boolean> flyEnabled = sgFly.add(new BoolSetting.Builder()
+            .name("fly-enabled").description("Включить полет с лодкой.")
             .defaultValue(true).build());
 
-    private final Setting<Double> carryHeight = sgGeneral.add(new DoubleSetting.Builder()
-            .name("carry-height").description("Высота, на которой лодка держится над головой.")
-            .defaultValue(2.0).min(1.0).sliderMax(3.0)
-            .visible(carryBoat::get).build());
+    private final Setting<Double> flySpeed = sgFly.add(new DoubleSetting.Builder()
+            .name("fly-speed").description("Скорость полета вверх.")
+            .defaultValue(0.4).min(0.1).sliderMax(1.0)
+            .visible(flyEnabled::get).build());
+
+    private final Setting<Double> pullStrength = sgFly.add(new DoubleSetting.Builder()
+            .name("pull-strength").description("Сила притяжения лодки к игроку (чтобы не отставала).")
+            .defaultValue(0.5).min(0.1).sliderMax(1.0)
+            .visible(flyEnabled::get).build());
+
+    private final Setting<Double> scanRadius = sgFly.add(new DoubleSetting.Builder()
+            .name("scan-radius").description("Радиус поиска лодки.")
+            .defaultValue(3.0).min(1.0).sliderMax(5.0)
+            .visible(flyEnabled::get).build());
+
+    // ===== Spider =====
+    private final Setting<Boolean> spiderEnabled = sgSpider.add(new BoolSetting.Builder()
+            .name("spider-enabled").description("Спайдер по стенам с лодкой во второй руке.")
+            .defaultValue(true).build());
+
+    private final Setting<Double> spiderSpeed = sgSpider.add(new DoubleSetting.Builder()
+            .name("spider-speed").description("Скорость ползания по стене.")
+            .defaultValue(0.35).min(0.1).sliderMax(0.8)
+            .visible(spiderEnabled::get).build());
 
     private Entity shieldBoat = null;
+    private int spiderTimer = 0;
 
     public ZSpeed() {
-        super(Meteorist.CATEGORY, "z-speed", "Boat carry fly / head-bump bypass.");
+        super(Meteorist.CATEGORY, "z-speed", "Boat velocity fly + offhand boat spider.");
     }
 
     @Override
     public void onActivate() {
         shieldBoat = null;
+        spiderTimer = 0;
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
 
-        // Если мы сидим в лодке — молчим (чтобы не спалиться)
+        // Если сидим в лодке — выходим, чтобы не спалиться на BadPackets
         if (mc.player.isPassenger()) return;
 
-        // Ищем лодку
-        if (shieldBoat == null || !shieldBoat.isAlive() || mc.player.distanceTo(shieldBoat) > 5.0) {
-            shieldBoat = findNearestBoat(scanRadius.get());
+        boolean isJumping = mc.options.keyJump.isDown();
+
+        // ==========================================
+        // 1. OFFHAND SPIDER (Лодка во второй руке)
+        // ==========================================
+        if (spiderEnabled.get() && isJumping) {
+            // Проверяем, есть ли лодка во второй руке
+            boolean hasOffhandBoat = mc.player.getOffhandItem().is(Items.OAK_BOAT) 
+                                  || mc.player.getOffhandItem().is(Items.DARK_OAK_BOAT)
+                                  || mc.player.getOffhandItem().is(Items.SPRUCE_BOAT)
+                                  || mc.player.getOffhandItem().is(Items.BIRCH_BOAT)
+                                  || mc.player.getOffhandItem().is(Items.JUNGLE_BOAT)
+                                  || mc.player.getOffhandItem().is(Items.ACACIA_BOAT)
+                                  || mc.player.getOffhandItem().is(Items.MANGROVE_BOAT)
+                                  || mc.player.getOffhandItem().is(Items.CHERRY_BOAT);
+
+            if (hasOffhandBoat && mc.player.horizontalCollision) {
+                if (spiderTimer > 0) {
+                    spiderTimer--;
+                } else {
+                    // Ставим лодку из офф-хенда прямо в стену для создания коллизии
+                    mc.gameMode.useItem(mc.player, InteractionHand.OFF_HAND);
+                    spiderTimer = 2; // Задержка, чтобы не спамить пакетами
+                }
+                
+                // Толкаем игрока вверх
+                Vec3 vel = mc.player.getDeltaMovement();
+                mc.player.setDeltaMovement(vel.x, spiderSpeed.get(), vel.z);
+                return; // Спайдер имеет приоритет
+            }
         }
 
-        if (shieldBoat == null) return; // Нет лодки — не летим
-
-        // Включаем полет только если мы держим Space или просто находимся рядом
-        boolean isFlying = mc.options.keyJump.isDown();
-
-        if (isFlying) {
-            // ===== ПОЛЕТ ИГРОКА =====
-            Vec3 playerVel = mc.player.getDeltaMovement();
-            
-            // Горизонтальный полет (WASD)
-            double forward = 0;
-            double strafe = 0;
-            if (mc.options.keyUp.isDown()) forward += 1;
-            if (mc.options.keyDown.isDown()) forward -= 1;
-            if (mc.options.keyLeft.isDown()) strafe -= 1;
-            if (mc.options.keyRight.isDown()) strafe += 1;
-
-            double yaw = Math.toRadians(mc.player.getYRot());
-            double sin = Math.sin(yaw);
-            double cos = Math.cos(yaw);
-
-            double xVel = (forward * -sin + strafe * cos) * flySpeed.get();
-            double zVel = (forward * cos + strafe * sin) * flySpeed.get();
-
-            // Применяем скорость к игроку (поднимаем вверх, если зажат Space)
-            mc.player.setDeltaMovement(xVel, flySpeed.get(), zVel);
-
-            // ===== ТАЩИМ ЛОДКУ ЗА СОБОЙ =====
-            if (carryBoat.get()) {
-                // Жестко ставим лодку над головой игрока
-                double targetX = mc.player.getX();
-                double targetY = mc.player.getY() + carryHeight.get();
-                double targetZ = mc.player.getZ();
-
-                // Двигаем лодку к целевой точке, чтобы она "толкалась" нами
-                shieldBoat.setPos(targetX, targetY, targetZ);
-                
-                // Обнуляем скорость лодки, чтобы она не улетела от нас по инерции
-                shieldBoat.setDeltaMovement(0, 0, 0);
+        // ==========================================
+        // 2. BOAT FLY (Толкаем лодку скоростью)
+        // ==========================================
+        if (flyEnabled.get() && isJumping) {
+            if (shieldBoat == null || !shieldBoat.isAlive() || mc.player.distanceTo(shieldBoat) > 6.0) {
+                shieldBoat = findNearestBoat(scanRadius.get());
             }
-        } else {
-            // Если не летим, лодка просто падает вниз (или висит рядом)
-            Vec3 boatVel = shieldBoat.getDeltaMovement();
-            if (boatVel.y < 0) {
-                shieldBoat.setDeltaMovement(boatVel.x, 0, boatVel.z);
+
+            if (shieldBoat != null) {
+                // Вычисляем вектор от лодки к игроку (чтобы притянуть её)
+                double dx = mc.player.getX() - shieldBoat.getX();
+                double dz = mc.player.getZ() - shieldBoat.getZ();
+
+                // Вместо setPos (который откатывает сервер), мы даем лодке СКОРОСТЬ.
+                // Она будет плавно подлетать к нам.
+                double boatVx = dx * pullStrength.get();
+                double boatVz = dz * pullStrength.get();
+
+                // Лодка летит вверх вместе с нами
+                shieldBoat.setDeltaMovement(boatVx, flySpeed.get(), boatVz);
+
+                // Игрок тоже летит вверх
+                Vec3 playerVel = mc.player.getDeltaMovement();
+                mc.player.setDeltaMovement(playerVel.x, flySpeed.get(), playerVel.z);
             }
         }
     }
