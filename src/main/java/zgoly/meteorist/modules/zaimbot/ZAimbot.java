@@ -15,6 +15,7 @@ import meteordevelopment.meteorclient.utils.entity.EntityAgeTest;
 import meteordevelopment.meteorclient.utils.entity.SortPriority;
 import meteordevelopment.meteorclient.utils.entity.Target;
 import meteordevelopment.meteorclient.utils.entity.TargetUtils;
+import meteordevelopment.meteorclient.utils.misc.input.Input; // <-- ДОБАВЛЕНО
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.orbit.EventHandler;
@@ -345,7 +346,7 @@ public class ZAimbot extends Module {
         if (target == null) return "SEARCH";
 
         double dist = Math.sqrt(mc.player.distanceToSqr(target));
-        boolean attacking = mc.options.keyAttack.isPressed(); // ИСПРАВЛЕНО: attackKey -> keyAttack
+        boolean attacking = Input.isPressed(mc.options.keyAttack); // <-- ИСПРАВЛЕНО
         boolean moving = mc.player.input.hasForwardImpulse();
         boolean looking = calculateFov(mc.player, target) < aiLookAngle.get();
 
@@ -408,7 +409,7 @@ public class ZAimbot extends Module {
         s.deltaYaw = deltaYaw;
         s.deltaPitch = deltaPitch;
         s.distance = dist;
-        s.attacking = mc.options.keyAttack.isPressed(); // ИСПРАВЛЕНО: attackKey -> keyAttack
+        s.attacking = Input.isPressed(mc.options.keyAttack); // <-- ИСПРАВЛЕНО
         s.jumping = !mc.player.onGround();
         s.sprinting = mc.player.isSprinting();
         s.timeMs = System.currentTimeMillis();
