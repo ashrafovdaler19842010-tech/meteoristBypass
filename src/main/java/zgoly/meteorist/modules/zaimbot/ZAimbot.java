@@ -38,8 +38,9 @@ import net.minecraft.world.phys.Vec3;
 import zgoly.meteorist.Meteorist;
 import zgoly.meteorist.utils.config.MeteoristConfigManager;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileWriter;
 import java.text.SimpleDateFormat;
 import java.util.*;
 
@@ -47,9 +48,6 @@ import static meteordevelopment.meteorclient.gui.renderer.GuiRenderer.COPY;
 import static zgoly.meteorist.utils.MeteoristUtils.calculateFov;
 
 public class ZAimbot extends Module {
-    // ==========================================================
-    // НАСТРОЙКИ
-    // ==========================================================
     private final SettingGroup sgFilter = settings.createGroup("Filter");
     private final SettingGroup sgAim = settings.createGroup("Aim");
     private final SettingGroup sgTargeting = settings.createGroup("Targeting");
@@ -151,7 +149,7 @@ public class ZAimbot extends Module {
     public final Setting<Boolean> aiEnabled = sgAI.add(new BoolSetting.Builder()
             .name("enabled").description("Enable AI modulated rotation.").defaultValue(false).build());
     private final Setting<Boolean> pauseBaseAimbot = sgAI.add(new BoolSetting.Builder()
-            .name("not-aim").description("Disables default aimbot rotation completely. Use while recording.").defaultValue(false).build());
+            .name("base-aimbot-off").description("Disables default aimbot rotation completely. Use while recording.").defaultValue(false).build());
     private final Setting<Boolean> aiAutoRecord = sgAI.add(new BoolSetting.Builder()
             .name("auto-record-fights").description("Automatically record when in FIGHT context.").defaultValue(false).build());
     private final Setting<Double> aiFightRange = sgAI.add(new DoubleSetting.Builder()
@@ -167,7 +165,7 @@ public class ZAimbot extends Module {
     private final Setting<Double> aiPauseChance = sgAI.add(new DoubleSetting.Builder()
             .name("pause-chance").description("Probability (%) of skipping a rotation tick.").defaultValue(5.0).min(0.0).sliderMax(30.0).build());
     private final Setting<Boolean> aiLogToFile = sgAI.add(new BoolSetting.Builder()
-            .name("log-to-file").description("Write session samples to a separate log file.").defaultValue(true).build());
+            .name("log-to-file").description("Write session samples to a CSV log file.").defaultValue(true).build());
     private final Setting<Boolean> aiRenderContext = sgAI.add(new BoolSetting.Builder()
             .name("render-context").description("Show current context in chat on change.").defaultValue(false).build());
 
@@ -194,6 +192,10 @@ public class ZAimbot extends Module {
     private String lastLoggedContext = "";
     private long recordingStartMs = 0;
 
+    // Live File Writer
+    private BufferedWriter logWriter = null;
+    private String currentLogFilename = "";
+
     public ZAimbot() {
         super(Meteorist.CATEGORY, "z-aimbot", "AI-driven aimbot for Grim/FunTime.");
     }
@@ -205,11 +207,10 @@ public class ZAimbot extends Module {
         invisibleSince = 0;
         lastRandomizeTime = 0;
         currentRandomMultiplier = 1.0;
-        samples.clear();
-        patterns.clear();
-        patternsAnalyzed = false;
-        recording = false;
-        baseGCD = 0f;
+        
+        // ВАЖНО: Мы НЕ очищаем samples и patterns здесь, чтобы они не стирались при
+        // перезагрузке модуля (нажатии not aim и т.д.)
+        
         lastYaw = mc.player != null ? mc.player.getYRot() : 0;
         lastPitch = mc.player != null ? mc.player.getXRot() : 0;
         currentContext = "IDLE";
@@ -218,11 +219,10 @@ public class ZAimbot extends Module {
 
     @Override
     public void onDeactivate() {
-        if (recording) stopRecording();
+        stopRecording(); // Закрываем файл при выключении
         lockedTarget = null;
         bowLockedTarget = null;
         invisibleSince = 0;
-        patternsAnalyzed = false;
     }
 
     @EventHandler
@@ -253,7 +253,10 @@ public class ZAimbot extends Module {
 
     private String computeContext() {
         if (mc.player == null) return "IDLE";
-        if (!isHoldingSword()) return "IDLE";
+        
+        // Ослабляем проверку: меч в руке или пустая рука (для тестов)
+        boolean hasWeapon = isHoldingSword() || mc.player.getMainHandItem().isEmpty();
+        if (!hasWeapon) return "IDLE";
 
         LivingEntity target = findNearestEnemy(aiChaseRange.get());
         if (target == null) return "SEARCH";
@@ -291,7 +294,7 @@ public class ZAimbot extends Module {
     }
 
     // ==========================================================
-    // ЗАПИСЬ (КАЖДЫЙ ТИК)
+    // ЗАПИСЬ (СТРИМИНГ В ФАЙЛ НА КАЖДОМ ТИКЕ)
     // ==========================================================
     private void handleRecording() {
         if (mc.player == null) return;
@@ -311,10 +314,13 @@ public class ZAimbot extends Module {
         lastYaw = currentYaw;
         lastPitch = currentPitch;
 
-        // Теперь пишем КАЖДЫЙ тик, даже если дельта = 0 (это важно для анализа пауз)
-
         LivingEntity target = findNearestEnemy(aiChaseRange.get());
         double dist = target != null ? Math.sqrt(mc.player.distanceToSqr(target)) : -1;
+        float targetYaw = 0, targetPitch = 0;
+        if (target != null) {
+            targetYaw = (float) Rotations.getYaw(target.position());
+            targetPitch = (float) Rotations.getPitch(target, bodyTarget.get());
+        }
 
         RotationSample s = new RotationSample();
         s.context = currentContext;
@@ -325,61 +331,69 @@ public class ZAimbot extends Module {
         s.jumping = !mc.player.onGround();
         s.sprinting = mc.player.isSprinting();
         s.cooldown = mc.player.getAttackStrengthScale(0.5f);
-        if (target != null) {
-            s.targetDeltaX = (float) target.getDeltaMovement().x;
-            s.targetDeltaZ = (float) target.getDeltaMovement().z;
-            s.targetJumping = !target.onGround();
-        }
+        s.targetYaw = targetYaw;
+        s.targetPitch = targetPitch;
         s.timeMs = System.currentTimeMillis();
+        
         samples.add(s);
+        writeSampleToFile(s, currentYaw, currentPitch);
+    }
+
+    private void writeSampleToFile(RotationSample s, float currentYaw, float currentPitch) {
+        if (!aiLogToFile.get()) return;
+        if (logWriter == null) return;
+        try {
+            logWriter.write(String.format(Locale.ROOT,
+                    "%s,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%b,%.2f,%b,%b,%d\n",
+                    s.context, currentYaw, currentPitch, s.deltaYaw, s.deltaPitch, s.targetYaw, s.targetPitch,
+                    s.distance, s.attacking, s.cooldown, s.jumping, s.sprinting, s.timeMs
+            ));
+            logWriter.flush(); // Принудительно сохраняем на диск каждый тик!
+        } catch (Exception ignored) {}
     }
 
     private void startRecording() {
-        samples.clear();
-        patterns.clear();
-        patternsAnalyzed = false;
-        baseGCD = 0f;
-        lastYaw = mc.player != null ? mc.player.getYRot() : 0;
-        lastPitch = mc.player != null ? mc.player.getXRot() : 0;
+        if (recording) return;
+        
+        // Не очищаем samples.clear(), чтобы не терять прошлые данные!
+        // Но если хотим новую сессию в файле, создадим новый файл.
+        
         recordingStartMs = System.currentTimeMillis();
         recording = true;
-        info("Recording started. Samples cleared.");
+        
+        if (aiLogToFile.get()) {
+            try {
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss");
+                currentLogFilename = "meteorist_ai_session_" + sdf.format(new Date(recordingStartMs)) + ".csv";
+                File file = new File(mc.gameDirectory, currentLogFilename);
+                logWriter = new BufferedWriter(new FileWriter(file, true));
+                
+                // Если файл новый, пишем шапку
+                if (file.length() == 0) {
+                    logWriter.write("context,yaw,pitch,deltaYaw,deltaPitch,targetYaw,targetPitch,dist,attacking,cooldown,jumping,sprinting,timeMs\n");
+                    logWriter.flush();
+                }
+                info("Recording to " + currentLogFilename);
+            } catch (Exception e) {
+                error("Failed to open log file: " + e.getMessage());
+                logWriter = null;
+            }
+        }
+        info("Recording started. Tracking your movement every tick.");
     }
 
     private void stopRecording() {
+        if (!recording) return;
         recording = false;
-        info("Recording stopped. Total samples: " + samples.size());
-        if (aiLogToFile.get()) dumpSamplesToFile();
-    }
-
-    private void dumpSamplesToFile() {
-        try {
-            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss");
-            String filename = "meteorist_ai_session_" + sdf.format(new Date(recordingStartMs)) + ".log";
-            Path path = mc.gameDirectory.toPath().resolve(filename);
-            
-            StringBuilder sb = new StringBuilder();
-            sb.append("# Meteorist AI Log | Session: ").append(filename).append("\n");
-            sb.append("# context,deltaYaw,deltaPitch,dist,attacking,jumping,sprinting,cooldown,targetDX,targetDZ,targetJumping,timeMs\n");
-            
-            for (RotationSample s : samples) {
-                sb.append(s.context).append(",")
-                  .append(String.format(Locale.ROOT, "%.5f", s.deltaYaw)).append(",")
-                  .append(String.format(Locale.ROOT, "%.5f", s.deltaPitch)).append(",")
-                  .append(String.format(Locale.ROOT, "%.3f", s.distance)).append(",")
-                  .append(s.attacking).append(",")
-                  .append(s.jumping).append(",")
-                  .append(s.sprinting).append(",")
-                  .append(String.format(Locale.ROOT, "%.2f", s.cooldown)).append(",")
-                  .append(String.format(Locale.ROOT, "%.3f", s.targetDeltaX)).append(",")
-                  .append(String.format(Locale.ROOT, "%.3f", s.targetDeltaZ)).append(",")
-                  .append(s.targetJumping).append(",")
-                  .append(s.timeMs).append("\n");
+        
+        if (logWriter != null) {
+            try {
+                logWriter.close();
+                info("Recording stopped. Saved to " + currentLogFilename);
+            } catch (Exception e) {
+                error("Failed to close log file.");
             }
-            Files.writeString(path, sb.toString());
-            info("Session log saved: " + filename);
-        } catch (Exception e) {
-            error("Failed to save log: " + e.getMessage());
+            logWriter = null;
         }
     }
 
@@ -395,10 +409,9 @@ public class ZAimbot extends Module {
         patterns.clear();
         baseGCD = computeGCD(samples);
         
-        // Фоллбек, если GCD не найден (чтобы не ломалось квантование)
         if (baseGCD < 0.005f) {
-            baseGCD = 0.15f; // Стандартный минимальный шаг мыши в MC
-            warning("GCD could not be accurately determined. Using default: 0.15");
+            baseGCD = 0.15f;
+            warning("GCD could not be determined. Using default: 0.15");
         }
 
         Map<String, List<RotationSample>> grouped = new HashMap<>();
@@ -450,7 +463,6 @@ public class ZAimbot extends Module {
         for (RotationSample s : samples) {
             float dY = Math.abs(s.deltaYaw);
             float dP = Math.abs(s.deltaPitch);
-            // Берем только движения > 0 и < 5 градусов, чтобы отсеять резкие рывки
             if (dY > 0.01f && dY < 5f) vals.add(Math.round(dY * 10000f));
             if (dP > 0.01f && dP < 5f) vals.add(Math.round(dP * 10000f));
         }
@@ -569,9 +581,7 @@ public class ZAimbot extends Module {
         if (stopWhenInsideHitbox.get() && isCrosshairInsideHitbox(target)) return;
         updateRandomMultiplier();
         
-        // --- "NOT AIM" ПРОВЕРКА ---
-        // Если включен "not-aim" и выключен ИИ, мы просто ничего не делаем.
-        // Игрок крутит камерой сам, данные пишутся.
+        // Если base-aimbot выключен, мы не трогаем камеру (нужно для чистой записи)
         if (pauseBaseAimbot.get() && !aiEnabled.get()) {
             return;
         }
@@ -654,7 +664,7 @@ public class ZAimbot extends Module {
     }
 
     // ==========================================================
-    // AI AIM LOGIC
+    // AI AIM LOGIC (ИСПРАВЛЕНО)
     // ==========================================================
     private void aim(LivingEntity player, Entity target) {
         Vec3 predictedPos = target.position().add(target.getDeltaMovement().scale(targetMovementPrediction.get()));
@@ -680,12 +690,15 @@ public class ZAimbot extends Module {
         float aiPitchMult = 1.0f;
         boolean aiPause = false;
 
+        // ИИ применяет только положительный модификатор к скорости (не замедляет)
         if (aiEnabled.get() && patternsAnalyzed) {
             AIPattern p = getPatternForContext(currentContext);
             if (p != null) {
-                if (aiUseRecordedJitter.get() && p.yawRelStdDev > 0) {
-                    aiYawMult = 1.0f + (float) random.nextGaussian() * p.yawRelStdDev;
-                    aiPitchMult = 1.0f + (float) random.nextGaussian() * p.pitchRelStdDev;
+                if (aiUseRecordedJitter.get()) {
+                    float jitterY = (float) random.nextGaussian() * Math.min(0.3f, p.yawRelStdDev);
+                    float jitterP = (float) random.nextGaussian() * Math.min(0.3f, p.pitchRelStdDev);
+                    aiYawMult = Math.max(0.8f, 1.0f + jitterY);
+                    aiPitchMult = Math.max(0.8f, 1.0f + jitterP);
                 }
                 if (aiPauseChance.get() > 0
                         && random.nextFloat() < (aiPauseChance.get() / 100f + p.pauseProbability)) {
@@ -709,8 +722,13 @@ public class ZAimbot extends Module {
 
             float delta = yawDifference * cooldownProgress * yawSpeedFactor;
 
-            if (aiEnabled.get() && aiGCDQuantization.get() && baseGCD > 0) {
-                delta = Math.round(delta / baseGCD) * baseGCD;
+            // Квантование GCD (защита от нуля)
+            if (aiEnabled.get() && aiGCDQuantization.get() && baseGCD > 0.001f) {
+                float qDelta = Math.round(delta / baseGCD) * baseGCD;
+                if (qDelta == 0 && Math.abs(delta) > 0.0001f) {
+                    qDelta = Math.signum(delta) * baseGCD;
+                }
+                delta = qDelta;
             }
             player.setYRot(player.getYRot() + delta);
         }
@@ -728,8 +746,12 @@ public class ZAimbot extends Module {
 
             float delta = pitchDifference * cooldownProgress * pitchSpeedFactor;
 
-            if (aiEnabled.get() && aiGCDQuantization.get() && baseGCD > 0) {
-                delta = Math.round(delta / baseGCD) * baseGCD;
+            if (aiEnabled.get() && aiGCDQuantization.get() && baseGCD > 0.001f) {
+                float qDelta = Math.round(delta / baseGCD) * baseGCD;
+                if (qDelta == 0 && Math.abs(delta) > 0.0001f) {
+                    qDelta = Math.signum(delta) * baseGCD;
+                }
+                delta = qDelta;
             }
             player.setXRot(player.getXRot() + delta);
         }
@@ -858,8 +880,7 @@ public class ZAimbot extends Module {
         double distance;
         boolean attacking, jumping, sprinting;
         float cooldown;
-        float targetDeltaX, targetDeltaZ;
-        boolean targetJumping;
+        float targetYaw, targetPitch;
         long timeMs;
     }
 
