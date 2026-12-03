@@ -15,7 +15,7 @@ import meteordevelopment.meteorclient.utils.entity.EntityAgeTest;
 import meteordevelopment.meteorclient.utils.entity.SortPriority;
 import meteordevelopment.meteorclient.utils.entity.Target;
 import meteordevelopment.meteorclient.utils.entity.TargetUtils;
-import meteordevelopment.meteorclient.utils.misc.input.Input; // <-- ДОБАВЛЕНО
+import meteordevelopment.meteorclient.utils.misc.input.Input;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.orbit.EventHandler;
@@ -40,30 +40,15 @@ import zgoly.meteorist.utils.config.MeteoristConfigManager;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.text.SimpleDateFormat;
 import java.util.*;
 
 import static meteordevelopment.meteorclient.gui.renderer.GuiRenderer.COPY;
 import static zgoly.meteorist.utils.MeteoristUtils.calculateFov;
 
-/**
- * ZAimbot с ИИ-режимом.
- *
- * Режим "AI KillAura":
- *  - Записывает ТВОИ движения мыши (deltaYaw / deltaPitch) в контексте боя.
- *  - Определяет контекст: FIGHT (пехаешься), CHASE (догоняешь), TRACK (наводишься),
- *    AWARE (враг близко но не смотришь), SEARCH (просто ходишь с мечом).
- *  - По кнопке Analyze считает: GCD твоей чувствительности, среднюю скорость наведения,
- *    стандартное отклонение (дрожание), вероятность паузы, распределение по контекстам.
- *  - В режиме Generate ротация модифицируется по записанным паттернам: скорость
- *    умножается на случайную величину из распределения, добавляется jitter,
- *    иногда ротация "пропускается" (как у живого игрока), delta квантуется по GCD.
- *  - Логи пишутся в файл — скинь их и я подстрою параметры под тебя.
- *
- * Никакого silent — реальная ротация через setYRot/setXRot.
- */
 public class ZAimbot extends Module {
     // ==========================================================
-    // ГРУППЫ НАСТРОЕК
+    // НАСТРОЙКИ
     // ==========================================================
     private final SettingGroup sgFilter = settings.createGroup("Filter");
     private final SettingGroup sgAim = settings.createGroup("Aim");
@@ -72,179 +57,119 @@ public class ZAimbot extends Module {
     private final SettingGroup sgRandomization = settings.createGroup("Randomization");
     private final SettingGroup sgAI = settings.createGroup("AI KillAura");
 
-    // ==========================================================
-    // FILTER
-    // ==========================================================
+    // --- Filter ---
     private final Setting<Set<EntityType<?>>> entities = sgFilter.add(new EntityTypeListSetting.Builder()
-            .name("entities").description("Entities to aim at.").onlyAttackable().defaultValue(EntityTypes.PLAYER).build()
-    );
+            .name("entities").description("Entities to aim at.").onlyAttackable().defaultValue(EntityTypes.PLAYER).build());
     private final Setting<Double> range = sgFilter.add(new DoubleSetting.Builder()
-            .name("range").description("Max range for aimbot targeting.").defaultValue(6.0).min(0).sliderMax(8).build()
-    );
+            .name("range").description("Max range for aimbot targeting.").defaultValue(6.0).min(0).sliderMax(8).build());
     private final Setting<EntityAgeTest> passiveMobAgeFilter = sgFilter.add(new EnumSetting.Builder<EntityAgeTest>()
-            .name("passive-mob-age-filter").description("Age of passive mobs to target.").defaultValue(EntityAgeTest.Adult).build()
-    );
+            .name("passive-mob-age-filter").description("Age of passive mobs to target.").defaultValue(EntityAgeTest.Adult).build());
     private final Setting<EntityAgeTest> hostileMobAgeFilter = sgFilter.add(new EnumSetting.Builder<EntityAgeTest>()
-            .name("hostile-mob-age-filter").description("Age of hostile mobs to target.").defaultValue(EntityAgeTest.Both).build()
-    );
+            .name("hostile-mob-age-filter").description("Age of hostile mobs to target.").defaultValue(EntityAgeTest.Both).build());
     private final Setting<Boolean> ignoreNamed = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-named").description("Skip named mobs.").defaultValue(false).build()
-    );
+            .name("ignore-named").description("Skip named mobs.").defaultValue(false).build());
     private final Setting<Boolean> ignorePassive = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-passive").description("Skip passive mobs.").defaultValue(true).build()
-    );
+            .name("ignore-passive").description("Skip passive mobs.").defaultValue(true).build());
     private final Setting<Boolean> ignoreTamed = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-tamed").description("Skip your tamed mobs.").defaultValue(false).build()
-    );
+            .name("ignore-tamed").description("Skip your tamed mobs.").defaultValue(false).build());
     private final Setting<Boolean> ignoreCreative = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-creative").description("Skip creative players.").defaultValue(true).build()
-    );
+            .name("ignore-creative").description("Skip creative players.").defaultValue(true).build());
     private final Setting<Boolean> ignoreFriends = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-friends").description("Skip friends.").defaultValue(true).build()
-    );
+            .name("ignore-friends").description("Skip friends.").defaultValue(true).build());
     private final Setting<Boolean> ignoreShield = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-shield").description("Skip shield users.").defaultValue(false).build()
-    );
+            .name("ignore-shield").description("Skip shield users.").defaultValue(false).build());
     private final Setting<Boolean> useFovRange = sgFilter.add(new BoolSetting.Builder()
-            .name("use-fov-range").description("Restrict by FOV.").defaultValue(true).build()
-    );
+            .name("use-fov-range").description("Restrict by FOV.").defaultValue(true).build());
     private final Setting<Double> fovRange = sgFilter.add(new DoubleSetting.Builder()
-            .name("fov-range").description("Max FOV.").sliderRange(0, 180).defaultValue(90).visible(useFovRange::get).build()
-    );
+            .name("fov-range").description("Max FOV.").sliderRange(0, 180).defaultValue(90).visible(useFovRange::get).build());
     private final Setting<Boolean> ignoreWalls = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-walls").description("Aim through walls.").defaultValue(false).build()
-    );
+            .name("ignore-walls").description("Aim through walls.").defaultValue(false).build());
     private final Setting<SortPriority> priority = sgFilter.add(new EnumSetting.Builder<SortPriority>()
-            .name("priority").description("Target sorting.").defaultValue(SortPriority.ClosestAngle).build()
-    );
+            .name("priority").description("Target sorting.").defaultValue(SortPriority.ClosestAngle).build());
     private final Setting<OperationMode> itemFilteringMode = sgFilter.add(new EnumSetting.Builder<OperationMode>()
-            .name("item-filtering-mode").description("Blacklist / Whitelist.").defaultValue(OperationMode.Blacklist).build()
-    );
+            .name("item-filtering-mode").description("Blacklist / Whitelist.").defaultValue(OperationMode.Blacklist).build());
     private final Setting<List<Item>> itemBlacklist = sgFilter.add(new ItemListSetting.Builder()
-            .name("item-blacklist").description("Don't aim with these.").defaultValue(Items.COBWEB).visible(() -> itemFilteringMode.get() == OperationMode.Blacklist).build()
-    );
+            .name("item-blacklist").description("Don't aim with these.").defaultValue(Items.COBWEB).visible(() -> itemFilteringMode.get() == OperationMode.Blacklist).build());
     private final Setting<List<Item>> itemWhitelist = sgFilter.add(new ItemListSetting.Builder()
-            .name("item-whitelist").description("Aim only with these.").defaultValue(Items.BOW, Items.CROSSBOW, Items.TRIDENT).visible(() -> itemFilteringMode.get() == OperationMode.Whitelist).build()
-    );
+            .name("item-whitelist").description("Aim only with these.").defaultValue(Items.BOW, Items.CROSSBOW, Items.TRIDENT).visible(() -> itemFilteringMode.get() == OperationMode.Whitelist).build());
 
-    // ==========================================================
-    // AIM
-    // ==========================================================
+    // --- Aim ---
     public final Setting<Double> targetMovementPrediction = sgAim.add(new DoubleSetting.Builder()
-            .name("target-movement-prediction").description("Predict target movement.").min(0).sliderMax(20).defaultValue(0).build()
-    );
+            .name("target-movement-prediction").description("Predict target movement.").min(0).sliderMax(20).defaultValue(0).build());
     private final Setting<AimAxes> aimAxes = sgAim.add(new EnumSetting.Builder<AimAxes>()
-            .name("aim-axes").description("Yaw / pitch / both.").defaultValue(AimAxes.Both).build()
-    );
+            .name("aim-axes").description("Yaw / pitch / both.").defaultValue(AimAxes.Both).build());
     private final Setting<Target> bodyTarget = sgAim.add(new EnumSetting.Builder<Target>()
-            .name("aim-target").description("Body part.").defaultValue(Target.Head).build()
-    );
+            .name("aim-target").description("Body part.").defaultValue(Target.Head).build());
     private final Setting<Boolean> instantYaw = sgAim.add(new BoolSetting.Builder()
-            .name("instant-yaw").description("Snap yaw.").defaultValue(false).build()
-    );
+            .name("instant-yaw").description("Snap yaw.").defaultValue(false).build());
     private final Setting<Boolean> instantPitch = sgAim.add(new BoolSetting.Builder()
-            .name("instant-pitch").description("Snap pitch.").defaultValue(false).build()
-    );
+            .name("instant-pitch").description("Snap pitch.").defaultValue(false).build());
     private final Setting<Boolean> syncYawWithCooldown = sgAim.add(new BoolSetting.Builder()
-            .name("sync-yaw-with-cooldown").description("Sync yaw with attack cooldown.").defaultValue(false).visible(() -> !instantYaw.get()).build()
-    );
+            .name("sync-yaw-with-cooldown").description("Sync yaw with attack cooldown.").defaultValue(false).visible(() -> !instantYaw.get()).build());
     private final Setting<Boolean> syncPitchWithCooldown = sgAim.add(new BoolSetting.Builder()
-            .name("sync-pitch-with-cooldown").description("Sync pitch with attack cooldown.").defaultValue(false).visible(() -> !instantPitch.get()).build()
-    );
+            .name("sync-pitch-with-cooldown").description("Sync pitch with attack cooldown.").defaultValue(false).visible(() -> !instantPitch.get()).build());
     private final Setting<Double> speedYaw = sgAim.add(new DoubleSetting.Builder()
-            .name("speed-yaw").description("Yaw speed.").min(0).defaultValue(1).sliderRange(0.1, 10).visible(() -> !instantYaw.get()).build()
-    );
+            .name("speed-yaw").description("Yaw speed.").min(0).defaultValue(1).sliderRange(0.1, 10).visible(() -> !instantYaw.get()).build());
     private final Setting<Double> speedPitch = sgAim.add(new DoubleSetting.Builder()
-            .name("speed-pitch").description("Pitch speed.").min(0).defaultValue(1).sliderRange(0.1, 10).visible(() -> !instantPitch.get()).build()
-    );
+            .name("speed-pitch").description("Pitch speed.").min(0).defaultValue(1).sliderRange(0.1, 10).visible(() -> !instantPitch.get()).build());
 
-    // ==========================================================
-    // TARGETING
-    // ==========================================================
+    // --- Targeting ---
     private final Setting<Boolean> targetLock = sgTargeting.add(new BoolSetting.Builder()
-            .name("target-lock").description("Lock one target.").defaultValue(true).build()
-    );
+            .name("target-lock").description("Lock one target.").defaultValue(true).build());
     private final Setting<Double> reactionDelay = sgTargeting.add(new DoubleSetting.Builder()
-            .name("reaction-delay").description("Reaction delay ms.").defaultValue(0).min(0).sliderMax(1000).build()
-    );
+            .name("reaction-delay").description("Reaction delay ms.").defaultValue(0).min(0).sliderMax(1000).build());
     private final Setting<Boolean> stopWhenInsideHitbox = sgTargeting.add(new BoolSetting.Builder()
-            .name("stop-when-inside-hitbox").description("Stop when crosshair inside hitbox.").defaultValue(false).build()
-    );
+            .name("stop-when-inside-hitbox").description("Stop when crosshair inside hitbox.").defaultValue(false).build());
 
-    // ==========================================================
-    // BOW TARGET LOCK
-    // ==========================================================
+    // --- Bow Target Lock ---
     private final Setting<Boolean> bowTargetLock = sgBowLock.add(new BoolSetting.Builder()
-            .name("enabled").description("Lock bow target.").defaultValue(false).build()
-    );
+            .name("enabled").description("Lock bow target.").defaultValue(false).build());
     private final Setting<Double> bowLockRange = sgBowLock.add(new DoubleSetting.Builder()
-            .name("lock-range").description("Max bow lock distance.").defaultValue(6.0).min(1.0).sliderMax(16.0).visible(bowTargetLock::get).build()
-    );
+            .name("lock-range").description("Max bow lock distance.").defaultValue(6.0).min(1.0).sliderMax(16.0).visible(bowTargetLock::get).build());
     private final Setting<Boolean> bowLockOnlyPlayers = sgBowLock.add(new BoolSetting.Builder()
-            .name("only-players").description("Players only.").defaultValue(true).visible(bowTargetLock::get).build()
-    );
+            .name("only-players").description("Players only.").defaultValue(true).visible(bowTargetLock::get).build());
     private final Setting<Boolean> bowLockIgnoreFov = sgBowLock.add(new BoolSetting.Builder()
-            .name("ignore-fov").description("Ignore FOV.").defaultValue(true).visible(bowTargetLock::get).build()
-    );
+            .name("ignore-fov").description("Ignore FOV.").defaultValue(true).visible(bowTargetLock::get).build());
     private final Setting<Boolean> bowLockIgnoreWalls = sgBowLock.add(new BoolSetting.Builder()
-            .name("ignore-walls").description("Ignore walls.").defaultValue(true).visible(bowTargetLock::get).build()
-    );
+            .name("ignore-walls").description("Ignore walls.").defaultValue(true).visible(bowTargetLock::get).build());
     private final Setting<Boolean> bowLockResetOnWeaponChange = sgBowLock.add(new BoolSetting.Builder()
-            .name("reset-on-weapon-change").description("Drop lock when switching weapons.").defaultValue(false).visible(bowTargetLock::get).build()
-    );
+            .name("reset-on-weapon-change").description("Drop lock when switching weapons.").defaultValue(false).visible(bowTargetLock::get).build());
 
-    // ==========================================================
-    // RANDOMIZATION
-    // ==========================================================
+    // --- Randomization ---
     private final Setting<Boolean> randomizeSpeed = sgRandomization.add(new BoolSetting.Builder()
-            .name("randomize-speed").description("Randomize aim speed.").defaultValue(false).build()
-    );
+            .name("randomize-speed").description("Randomize aim speed.").defaultValue(false).build());
     private final Setting<Double> randomizeSpeedRange = sgRandomization.add(new DoubleSetting.Builder()
-            .name("randomize-speed-range").description("Speed randomization range.").defaultValue(0.3).min(0.05).sliderMax(1).visible(randomizeSpeed::get).build()
-    );
+            .name("randomize-speed-range").description("Speed randomization range.").defaultValue(0.3).min(0.05).sliderMax(1).visible(randomizeSpeed::get).build());
     private final Setting<Double> randomizeInterval = sgRandomization.add(new DoubleSetting.Builder()
-            .name("randomize-interval").description("Interval ms.").defaultValue(500).min(50).sliderMax(2000).visible(randomizeSpeed::get).build()
-    );
+            .name("randomize-interval").description("Interval ms.").defaultValue(500).min(50).sliderMax(2000).visible(randomizeSpeed::get).build());
     private final Setting<Boolean> nonLinearAim = sgRandomization.add(new BoolSetting.Builder()
-            .name("non-linear-aim").description("Gaussian noise.").defaultValue(false).build()
-    );
+            .name("non-linear-aim").description("Gaussian noise.").defaultValue(false).build());
     private final Setting<Double> nonLinearStrength = sgRandomization.add(new DoubleSetting.Builder()
-            .name("non-linear-strength").description("Noise strength.").defaultValue(0.15).min(0.01).sliderMax(1).visible(nonLinearAim::get).build()
-    );
+            .name("non-linear-strength").description("Noise strength.").defaultValue(0.15).min(0.01).sliderMax(1).visible(nonLinearAim::get).build());
 
-    // ==========================================================
-    // AI KILLAURA
-    // ==========================================================
-    private final Setting<Boolean> aiEnabled = sgAI.add(new BoolSetting.Builder()
-            .name("enabled").description("Use recorded patterns to modulate rotation.").defaultValue(false).build()
-    );
+    // --- AI KillAura ---
+    public final Setting<Boolean> aiEnabled = sgAI.add(new BoolSetting.Builder()
+            .name("enabled").description("Enable AI modulated rotation.").defaultValue(false).build());
+    private final Setting<Boolean> pauseBaseAimbot = sgAI.add(new BoolSetting.Builder()
+            .name("not-aim").description("Disables default aimbot rotation completely. Use while recording.").defaultValue(false).build());
     private final Setting<Boolean> aiAutoRecord = sgAI.add(new BoolSetting.Builder()
-            .name("auto-record-fights").description("Automatically record when in FIGHT context (sword + enemy + LMB).").defaultValue(false).build()
-    );
+            .name("auto-record-fights").description("Automatically record when in FIGHT context.").defaultValue(false).build());
     private final Setting<Double> aiFightRange = sgAI.add(new DoubleSetting.Builder()
-            .name("fight-range").description("Distance to detect FIGHT context (blocks).").defaultValue(4.5).min(1.0).sliderMax(8.0).build()
-    );
+            .name("fight-range").description("Distance to detect FIGHT context.").defaultValue(4.5).min(1.0).sliderMax(8.0).build());
     private final Setting<Double> aiChaseRange = sgAI.add(new DoubleSetting.Builder()
-            .name("chase-range").description("Distance to detect CHASE context (blocks).").defaultValue(6.0).min(1.0).sliderMax(10.0).build()
-    );
+            .name("chase-range").description("Distance to detect CHASE context.").defaultValue(6.0).min(1.0).sliderMax(10.0).build());
     private final Setting<Double> aiLookAngle = sgAI.add(new DoubleSetting.Builder()
-            .name("look-angle").description("FOV for 'looking at target' detection (°).").defaultValue(45.0).min(5.0).sliderMax(120.0).build()
-    );
+            .name("look-angle").description("FOV for 'looking at target'.").defaultValue(45.0).min(5.0).sliderMax(120.0).build());
     private final Setting<Boolean> aiGCDQuantization = sgAI.add(new BoolSetting.Builder()
-            .name("gcd-quantization").description("Quantize rotation deltas by your recovered GCD (very important for Grim).").defaultValue(true).build()
-    );
+            .name("gcd-quantization").description("Quantize rotation deltas by recovered GCD.").defaultValue(true).build());
     private final Setting<Boolean> aiUseRecordedJitter = sgAI.add(new BoolSetting.Builder()
-            .name("use-recorded-jitter").description("Modulate aim speed by recorded std-dev (jitter).").defaultValue(true).build()
-    );
+            .name("use-recorded-jitter").description("Use recorded std-dev for speed randomization.").defaultValue(true).build());
     private final Setting<Double> aiPauseChance = sgAI.add(new DoubleSetting.Builder()
-            .name("pause-chance").description("Probability (%) of skipping a rotation tick to mimic human pauses.").defaultValue(5.0).min(0.0).sliderMax(30.0).build()
-    );
+            .name("pause-chance").description("Probability (%) of skipping a rotation tick.").defaultValue(5.0).min(0.0).sliderMax(30.0).build());
     private final Setting<Boolean> aiLogToFile = sgAI.add(new BoolSetting.Builder()
-            .name("log-to-file").description("Write samples to meteorist_aim_patterns.log next to game directory.").defaultValue(true).build()
-    );
+            .name("log-to-file").description("Write session samples to a separate log file.").defaultValue(true).build());
     private final Setting<Boolean> aiRenderContext = sgAI.add(new BoolSetting.Builder()
-            .name("render-context").description("Show current context in HUD feedback (chat on change).").defaultValue(false).build()
-    );
+            .name("render-context").description("Show current context in chat on change.").defaultValue(false).build());
 
     // ==========================================================
     // СОСТОЯНИЕ
@@ -257,7 +182,7 @@ public class ZAimbot extends Module {
     private long lastRandomizeTime = 0;
     private double currentRandomMultiplier = 1.0;
 
-    // AI state
+    // AI State
     private boolean recording = false;
     private final List<RotationSample> samples = new ArrayList<>();
     private final Map<String, AIPattern> patterns = new HashMap<>();
@@ -268,10 +193,9 @@ public class ZAimbot extends Module {
     private String currentContext = "IDLE";
     private String lastLoggedContext = "";
     private long recordingStartMs = 0;
-    private int lastSampleFight = 0;
 
     public ZAimbot() {
-        super(Meteorist.CATEGORY, "z-aimbot", "AI-driven aimbot with pattern recording for Grim/FunTime.");
+        super(Meteorist.CATEGORY, "z-aimbot", "AI-driven aimbot for Grim/FunTime.");
     }
 
     @Override
@@ -301,9 +225,6 @@ public class ZAimbot extends Module {
         patternsAnalyzed = false;
     }
 
-    // ==========================================================
-    // ТИК — обновление локов, запись сэмплов
-    // ==========================================================
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
@@ -319,14 +240,6 @@ public class ZAimbot extends Module {
         }
     }
 
-    /**
-     * Определяет текущий контекст по действиям игрока.
-     * FIGHT — ЛКМ нажата + меч + враг близко.
-     * CHASE — не нажимаю ЛКМ, но двигаюсь, меч в руке, враг в 6 блоках и смотрю на него.
-     * TRACK — навожусь на врага, но не двигаюсь и не бью.
-     * AWARE — враг близко, но не смотрю на него (возможно за спиной).
-     * SEARCH — просто гуляю с мечом.
-     */
     private void updateContext() {
         String ctx = computeContext();
         if (!ctx.equals(currentContext)) {
@@ -346,7 +259,7 @@ public class ZAimbot extends Module {
         if (target == null) return "SEARCH";
 
         double dist = Math.sqrt(mc.player.distanceToSqr(target));
-        boolean attacking = Input.isPressed(mc.options.keyAttack); // <-- ИСПРАВЛЕНО
+        boolean attacking = Input.isPressed(mc.options.keyAttack);
         boolean moving = mc.player.input.hasForwardImpulse();
         boolean looking = calculateFov(mc.player, target) < aiLookAngle.get();
 
@@ -378,13 +291,12 @@ public class ZAimbot extends Module {
     }
 
     // ==========================================================
-    // ЗАПИСЬ ПАТТЕРНОВ
+    // ЗАПИСЬ (КАЖДЫЙ ТИК)
     // ==========================================================
     private void handleRecording() {
         if (mc.player == null) return;
 
-        boolean shouldRecord = recording
-                || (aiAutoRecord.get() && "FIGHT".equals(currentContext));
+        boolean shouldRecord = recording || (aiAutoRecord.get() && "FIGHT".equals(currentContext));
 
         if (!shouldRecord) {
             lastYaw = mc.player.getYRot();
@@ -399,7 +311,7 @@ public class ZAimbot extends Module {
         lastYaw = currentYaw;
         lastPitch = currentPitch;
 
-        if (Math.abs(deltaYaw) < 0.0001f && Math.abs(deltaPitch) < 0.0001f) return;
+        // Теперь пишем КАЖДЫЙ тик, даже если дельта = 0 (это важно для анализа пауз)
 
         LivingEntity target = findNearestEnemy(aiChaseRange.get());
         double dist = target != null ? Math.sqrt(mc.player.distanceToSqr(target)) : -1;
@@ -409,13 +321,17 @@ public class ZAimbot extends Module {
         s.deltaYaw = deltaYaw;
         s.deltaPitch = deltaPitch;
         s.distance = dist;
-        s.attacking = Input.isPressed(mc.options.keyAttack); // <-- ИСПРАВЛЕНО
+        s.attacking = Input.isPressed(mc.options.keyAttack);
         s.jumping = !mc.player.onGround();
         s.sprinting = mc.player.isSprinting();
+        s.cooldown = mc.player.getAttackStrengthScale(0.5f);
+        if (target != null) {
+            s.targetDeltaX = (float) target.getDeltaMovement().x;
+            s.targetDeltaZ = (float) target.getDeltaMovement().z;
+            s.targetJumping = !target.onGround();
+        }
         s.timeMs = System.currentTimeMillis();
         samples.add(s);
-
-        if ("FIGHT".equals(currentContext)) lastSampleFight++;
     }
 
     private void startRecording() {
@@ -427,35 +343,41 @@ public class ZAimbot extends Module {
         lastPitch = mc.player != null ? mc.player.getXRot() : 0;
         recordingStartMs = System.currentTimeMillis();
         recording = true;
-        info("Recording started. Fight with sword, then stop & analyze.");
+        info("Recording started. Samples cleared.");
     }
 
     private void stopRecording() {
         recording = false;
-        info("Recording stopped. Samples: " + samples.size() + " (FIGHT: " + lastSampleFight + ")");
+        info("Recording stopped. Total samples: " + samples.size());
         if (aiLogToFile.get()) dumpSamplesToFile();
     }
 
     private void dumpSamplesToFile() {
         try {
-            Path path = mc.gameDirectory.toPath().resolve("meteorist_aim_patterns.log");
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss");
+            String filename = "meteorist_ai_session_" + sdf.format(new Date(recordingStartMs)) + ".log";
+            Path path = mc.gameDirectory.toPath().resolve(filename);
+            
             StringBuilder sb = new StringBuilder();
-            sb.append("# Meteorist AI Aim Pattern Log\n");
-            sb.append("# session_start=").append(recordingStartMs).append("\n");
-            sb.append("# total_samples=").append(samples.size()).append("\n");
-            sb.append("# context,deltaYaw,deltaPitch,distance,attacking,jumping,sprinting,timeMs\n");
+            sb.append("# Meteorist AI Log | Session: ").append(filename).append("\n");
+            sb.append("# context,deltaYaw,deltaPitch,dist,attacking,jumping,sprinting,cooldown,targetDX,targetDZ,targetJumping,timeMs\n");
+            
             for (RotationSample s : samples) {
                 sb.append(s.context).append(",")
-                        .append(String.format(Locale.ROOT, "%.5f", s.deltaYaw)).append(",")
-                        .append(String.format(Locale.ROOT, "%.5f", s.deltaPitch)).append(",")
-                        .append(String.format(Locale.ROOT, "%.3f", s.distance)).append(",")
-                        .append(s.attacking).append(",")
-                        .append(s.jumping).append(",")
-                        .append(s.sprinting).append(",")
-                        .append(s.timeMs).append("\n");
+                  .append(String.format(Locale.ROOT, "%.5f", s.deltaYaw)).append(",")
+                  .append(String.format(Locale.ROOT, "%.5f", s.deltaPitch)).append(",")
+                  .append(String.format(Locale.ROOT, "%.3f", s.distance)).append(",")
+                  .append(s.attacking).append(",")
+                  .append(s.jumping).append(",")
+                  .append(s.sprinting).append(",")
+                  .append(String.format(Locale.ROOT, "%.2f", s.cooldown)).append(",")
+                  .append(String.format(Locale.ROOT, "%.3f", s.targetDeltaX)).append(",")
+                  .append(String.format(Locale.ROOT, "%.3f", s.targetDeltaZ)).append(",")
+                  .append(s.targetJumping).append(",")
+                  .append(s.timeMs).append("\n");
             }
             Files.writeString(path, sb.toString());
-            info("Log saved to " + path.toAbsolutePath());
+            info("Session log saved: " + filename);
         } catch (Exception e) {
             error("Failed to save log: " + e.getMessage());
         }
@@ -466,12 +388,18 @@ public class ZAimbot extends Module {
     // ==========================================================
     private void analyzePatterns() {
         if (samples.isEmpty()) {
-            warning("No samples to analyze. Record first.");
+            warning("No samples. Record first.");
             return;
         }
 
         patterns.clear();
         baseGCD = computeGCD(samples);
+        
+        // Фоллбек, если GCD не найден (чтобы не ломалось квантование)
+        if (baseGCD < 0.005f) {
+            baseGCD = 0.15f; // Стандартный минимальный шаг мыши в MC
+            warning("GCD could not be accurately determined. Using default: 0.15");
+        }
 
         Map<String, List<RotationSample>> grouped = new HashMap<>();
         for (RotationSample s : samples) {
@@ -485,13 +413,13 @@ public class ZAimbot extends Module {
             AIPattern p = new AIPattern();
             p.sampleCount = list.size();
 
-            double sumYawAbs = 0, sumPitchAbs = 0;
+            double sumYaw = 0, sumPitch = 0;
             for (RotationSample s : list) {
-                sumYawAbs += Math.abs(s.deltaYaw);
-                sumPitchAbs += Math.abs(s.deltaPitch);
+                sumYaw += Math.abs(s.deltaYaw);
+                sumPitch += Math.abs(s.deltaPitch);
             }
-            p.avgYawAbs = sumYawAbs / list.size();
-            p.avgPitchAbs = sumPitchAbs / list.size();
+            p.avgYawAbs = sumYaw / list.size();
+            p.avgPitchAbs = sumPitch / list.size();
 
             double varYaw = 0, varPitch = 0;
             for (RotationSample s : list) {
@@ -514,7 +442,7 @@ public class ZAimbot extends Module {
         }
 
         patternsAnalyzed = !patterns.isEmpty();
-        info("Analyzed patterns: " + patterns.keySet() + " | GCD=" + baseGCD);
+        info("Analyzed: " + patterns.keySet() + " | GCD: " + baseGCD);
     }
 
     private float computeGCD(List<RotationSample> samples) {
@@ -522,8 +450,9 @@ public class ZAimbot extends Module {
         for (RotationSample s : samples) {
             float dY = Math.abs(s.deltaYaw);
             float dP = Math.abs(s.deltaPitch);
-            if (dY > 0.0001f && dY < 30f) vals.add(Math.round(dY * 10000f));
-            if (dP > 0.0001f && dP < 30f) vals.add(Math.round(dP * 10000f));
+            // Берем только движения > 0 и < 5 градусов, чтобы отсеять резкие рывки
+            if (dY > 0.01f && dY < 5f) vals.add(Math.round(dY * 10000f));
+            if (dP > 0.01f && dP < 5f) vals.add(Math.round(dP * 10000f));
         }
         if (vals.size() < 10) return 0f;
 
@@ -552,7 +481,7 @@ public class ZAimbot extends Module {
     }
 
     // ==========================================================
-    // BOW LOCK
+    // TARGET & RENDER
     // ==========================================================
     private void updateBowLock() {
         if (!bowTargetLock.get()) { bowLockedTarget = null; return; }
@@ -616,9 +545,6 @@ public class ZAimbot extends Module {
         return true;
     }
 
-    // ==========================================================
-    // РЕНДЕР — ротация + визуализация
-    // ==========================================================
     @EventHandler
     private void onRender3D(Render3DEvent event) {
         if (mc.player == null || mc.level == null) return;
@@ -641,8 +567,15 @@ public class ZAimbot extends Module {
         }
 
         if (stopWhenInsideHitbox.get() && isCrosshairInsideHitbox(target)) return;
-
         updateRandomMultiplier();
+        
+        // --- "NOT AIM" ПРОВЕРКА ---
+        // Если включен "not-aim" и выключен ИИ, мы просто ничего не делаем.
+        // Игрок крутит камерой сам, данные пишутся.
+        if (pauseBaseAimbot.get() && !aiEnabled.get()) {
+            return;
+        }
+
         aim(mc.player, target);
     }
 
@@ -721,7 +654,7 @@ public class ZAimbot extends Module {
     }
 
     // ==========================================================
-    // AIM С ИИ-МОДУЛЯЦИЕЙ
+    // AI AIM LOGIC
     // ==========================================================
     private void aim(LivingEntity player, Entity target) {
         Vec3 predictedPos = target.position().add(target.getDeltaMovement().scale(targetMovementPrediction.get()));
@@ -743,7 +676,6 @@ public class ZAimbot extends Module {
         float yawDifference = Mth.wrapDegrees(yaw - player.getYRot());
         float pitchDifference = Mth.wrapDegrees(pitch - player.getXRot());
 
-        // AI-МОДУЛЯЦИЯ
         float aiYawMult = 1.0f;
         float aiPitchMult = 1.0f;
         boolean aiPause = false;
@@ -780,7 +712,6 @@ public class ZAimbot extends Module {
             if (aiEnabled.get() && aiGCDQuantization.get() && baseGCD > 0) {
                 delta = Math.round(delta / baseGCD) * baseGCD;
             }
-
             player.setYRot(player.getYRot() + delta);
         }
 
@@ -800,7 +731,6 @@ public class ZAimbot extends Module {
             if (aiEnabled.get() && aiGCDQuantization.get() && baseGCD > 0) {
                 delta = Math.round(delta / baseGCD) * baseGCD;
             }
-
             player.setXRot(player.getXRot() + delta);
         }
     }
@@ -835,11 +765,17 @@ public class ZAimbot extends Module {
     private void fillWidget(GuiTheme theme, WVerticalList list) {
         list.clear();
 
-        // AI-КНОПКИ
+        // --- ГЛАВНЫЙ ТУМБЛЕР ИИ ---
+        WButton aiToggle = list.add(theme.button(aiEnabled.get() ? "AI Rotation: ON" : "AI Rotation: OFF")).expandX().widget();
+        aiToggle.action = () -> {
+            aiEnabled.set(!aiEnabled.get());
+            fillWidget(theme, list);
+        };
+
+        // --- КНОПКИ УПРАВЛЕНИЯ ---
         WContainer aiControls = list.add(theme.horizontalList()).expandX().widget();
 
         WButton recBtn = aiControls.add(theme.button(recording ? "Stop Recording" : "Start Recording")).expandX().widget();
-        recBtn.tooltip = "Start / stop capturing your rotation deltas into memory.";
         recBtn.action = () -> {
             if (recording) stopRecording();
             else startRecording();
@@ -847,14 +783,12 @@ public class ZAimbot extends Module {
         };
 
         WButton analyzeBtn = aiControls.add(theme.button("Analyze")).expandX().widget();
-        analyzeBtn.tooltip = "Analyze recorded samples, recover your GCD & speed distributions.";
         analyzeBtn.action = () -> {
             analyzePatterns();
             fillWidget(theme, list);
         };
 
-        WButton clearBtn = aiControls.add(theme.button("Clear Samples")).expandX().widget();
-        clearBtn.tooltip = "Wipe recorded samples and analyzed patterns.";
+        WButton clearBtn = aiControls.add(theme.button("Clear")).expandX().widget();
         clearBtn.action = () -> {
             samples.clear();
             patterns.clear();
@@ -863,7 +797,7 @@ public class ZAimbot extends Module {
             fillWidget(theme, list);
         };
 
-        // Информация
+        // --- СТАТУС И СТАТИСТИКА ---
         String status = "Samples: " + samples.size()
                 + " | Patterns: " + patterns.size()
                 + " | GCD: " + (baseGCD > 0 ? String.format(Locale.ROOT, "%.5f", baseGCD) : "-")
@@ -874,41 +808,33 @@ public class ZAimbot extends Module {
             for (Map.Entry<String, AIPattern> e : patterns.entrySet()) {
                 AIPattern p = e.getValue();
                 String info = String.format(Locale.ROOT,
-                        "%s: n=%d, yaw=%.4f±%.4f, pitch=%.4f±%.4f, pause=%.1f%%",
-                        e.getKey(), p.sampleCount,
-                        p.avgYawAbs, p.yawStdDev,
-                        p.avgPitchAbs, p.pitchStdDev,
-                        p.pauseProbability * 100);
+                        "%s: n=%d, yaw=%.2f, pitch=%.2f, pause=%.1f%%",
+                        e.getKey(), p.sampleCount, p.avgYawAbs, p.avgPitchAbs, p.pauseProbability * 100);
                 list.add(theme.label(info)).expandX();
             }
         }
 
         list.add(theme.horizontalSeparator()).expandX();
 
-        // Траектории
+        // --- ТРАЕКТОРИИ ---
         for (AimTrajectory trajectory : trajectories) {
             list.add(theme.settings(trajectory.settings)).expandX();
-
             WContainer controls = list.add(theme.horizontalList()).widget();
             if (trajectories.size() > 1) {
                 WContainer moveContainer = controls.add(theme.horizontalList()).expandX().widget();
                 int index = trajectories.indexOf(trajectory);
                 if (index > 0) {
                     WButton moveUp = moveContainer.add(theme.button(Meteorist.ARROW_UP)).expandX().widget();
-                    moveUp.tooltip = "Move up.";
                     moveUp.action = () -> { trajectories.remove(index); trajectories.add(index - 1, trajectory); fillWidget(theme, list); };
                 }
                 if (index < trajectories.size() - 1) {
                     WButton moveDown = moveContainer.add(theme.button(Meteorist.ARROW_DOWN)).expandX().widget();
-                    moveDown.tooltip = "Move down.";
                     moveDown.action = () -> { trajectories.remove(index); trajectories.add(index + 1, trajectory); fillWidget(theme, list); };
                 }
             }
             WButton copy = controls.add(theme.button(COPY)).widget();
-            copy.tooltip = "Duplicate.";
             copy.action = () -> { trajectories.add(trajectories.indexOf(trajectory), trajectory.copy()); fillWidget(theme, list); };
             WMinus remove = controls.add(theme.minus()).widget();
-            remove.tooltip = "Remove.";
             remove.action = () -> { trajectories.remove(trajectory); fillWidget(theme, list); };
         }
 
@@ -928,29 +854,23 @@ public class ZAimbot extends Module {
     // ==========================================================
     private static class RotationSample {
         String context;
-        float deltaYaw;
-        float deltaPitch;
+        float deltaYaw, deltaPitch;
         double distance;
-        boolean attacking;
-        boolean jumping;
-        boolean sprinting;
+        boolean attacking, jumping, sprinting;
+        float cooldown;
+        float targetDeltaX, targetDeltaZ;
+        boolean targetJumping;
         long timeMs;
     }
 
     private static class AIPattern {
         int sampleCount;
-        double avgYawAbs;
-        double avgPitchAbs;
-        double yawStdDev;
-        double pitchStdDev;
-        float yawRelStdDev;
-        float pitchRelStdDev;
+        double avgYawAbs, avgPitchAbs;
+        double yawStdDev, pitchStdDev;
+        float yawRelStdDev, pitchRelStdDev;
         float pauseProbability;
     }
 
-    // ==========================================================
-    // ENUM'Ы
-    // ==========================================================
     public enum OperationMode { Blacklist, Whitelist }
     public enum AimAxes { Both, OnlyYaw, OnlyPitch }
 }
