@@ -345,7 +345,7 @@ public class ZAimbot extends Module {
         if (target == null) return "SEARCH";
 
         double dist = Math.sqrt(mc.player.distanceToSqr(target));
-        boolean attacking = mc.options.attackKey.isPressed();
+        boolean attacking = mc.options.keyAttack.isPressed(); // ИСПРАВЛЕНО: attackKey -> keyAttack
         boolean moving = mc.player.input.hasForwardImpulse();
         boolean looking = calculateFov(mc.player, target) < aiLookAngle.get();
 
@@ -408,7 +408,7 @@ public class ZAimbot extends Module {
         s.deltaYaw = deltaYaw;
         s.deltaPitch = deltaPitch;
         s.distance = dist;
-        s.attacking = mc.options.attackKey.isPressed();
+        s.attacking = mc.options.keyAttack.isPressed(); // ИСПРАВЛЕНО: attackKey -> keyAttack
         s.jumping = !mc.player.onGround();
         s.sprinting = mc.player.isSprinting();
         s.timeMs = System.currentTimeMillis();
@@ -484,7 +484,6 @@ public class ZAimbot extends Module {
             AIPattern p = new AIPattern();
             p.sampleCount = list.size();
 
-            // Средняя скорость и её std
             double sumYawAbs = 0, sumPitchAbs = 0;
             for (RotationSample s : list) {
                 sumYawAbs += Math.abs(s.deltaYaw);
@@ -501,11 +500,9 @@ public class ZAimbot extends Module {
             p.yawStdDev = Math.sqrt(varYaw / list.size());
             p.pitchStdDev = Math.sqrt(varPitch / list.size());
 
-            // "Нормализованные" относительные std (для модуляции speedFactor)
             p.yawRelStdDev = p.avgYawAbs > 0 ? (float) (p.yawStdDev / p.avgYawAbs) : 0f;
             p.pitchRelStdDev = p.avgPitchAbs > 0 ? (float) (p.pitchStdDev / p.avgPitchAbs) : 0f;
 
-            // Доля тиков без движения (паузы)
             int pauses = 0;
             for (RotationSample s : list) {
                 if (Math.abs(s.deltaYaw) < 0.001 && Math.abs(s.deltaPitch) < 0.001) pauses++;
@@ -520,8 +517,6 @@ public class ZAimbot extends Module {
     }
 
     private float computeGCD(List<RotationSample> samples) {
-        // GCD по дельтам, преобразованным в int (микро-градусы).
-        // Только по маленьким дельтам (< 30°), чтобы не поймать единичные пиксельные рывки.
         List<Integer> vals = new ArrayList<>();
         for (RotationSample s : samples) {
             float dY = Math.abs(s.deltaYaw);
@@ -551,13 +546,12 @@ public class ZAimbot extends Module {
         if (!patternsAnalyzed) return null;
         AIPattern p = patterns.get(context);
         if (p != null) return p;
-        // fallback: FIGHT → SEARCH
         if ("FIGHT".equals(context)) return patterns.get("SEARCH");
         return null;
     }
 
     // ==========================================================
-    // BOW LOCK (без изменений)
+    // BOW LOCK
     // ==========================================================
     private void updateBowLock() {
         if (!bowTargetLock.get()) { bowLockedTarget = null; return; }
@@ -748,9 +742,7 @@ public class ZAimbot extends Module {
         float yawDifference = Mth.wrapDegrees(yaw - player.getYRot());
         float pitchDifference = Mth.wrapDegrees(pitch - player.getXRot());
 
-        // =========================================================
         // AI-МОДУЛЯЦИЯ
-        // =========================================================
         float aiYawMult = 1.0f;
         float aiPitchMult = 1.0f;
         boolean aiPause = false;
@@ -771,7 +763,7 @@ public class ZAimbot extends Module {
 
         if (aiPause) return;
 
-        // --- YAW ---
+        // YAW
         if (instantYaw.get()) {
             if (aimAxes.get() == AimAxes.Both || aimAxes.get() == AimAxes.OnlyYaw) {
                 player.setYRot(yaw);
@@ -791,7 +783,7 @@ public class ZAimbot extends Module {
             player.setYRot(player.getYRot() + delta);
         }
 
-        // --- PITCH ---
+        // PITCH
         if (instantPitch.get()) {
             if (aimAxes.get() == AimAxes.Both || aimAxes.get() == AimAxes.OnlyPitch) {
                 player.setXRot(pitch);
@@ -842,7 +834,7 @@ public class ZAimbot extends Module {
     private void fillWidget(GuiTheme theme, WVerticalList list) {
         list.clear();
 
-        // === AI-КНОПКИ ===
+        // AI-КНОПКИ
         WContainer aiControls = list.add(theme.horizontalList()).expandX().widget();
 
         WButton recBtn = aiControls.add(theme.button(recording ? "Stop Recording" : "Start Recording")).expandX().widget();
@@ -870,7 +862,7 @@ public class ZAimbot extends Module {
             fillWidget(theme, list);
         };
 
-        // === Информация ===
+        // Информация
         String status = "Samples: " + samples.size()
                 + " | Patterns: " + patterns.size()
                 + " | GCD: " + (baseGCD > 0 ? String.format(Locale.ROOT, "%.5f", baseGCD) : "-")
@@ -892,7 +884,7 @@ public class ZAimbot extends Module {
 
         list.add(theme.horizontalSeparator()).expandX();
 
-        // === Траектории (как раньше) ===
+        // Траектории
         for (AimTrajectory trajectory : trajectories) {
             list.add(theme.settings(trajectory.settings)).expandX();
 
