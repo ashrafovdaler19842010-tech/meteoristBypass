@@ -1,490 +1,344 @@
-package zgoly.meteorist.modules.zaimbot;
+package zgoly.meteorist.modules;
 
-import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
-import meteordevelopment.meteorclient.gui.GuiTheme;
-import meteordevelopment.meteorclient.gui.widgets.WWidget;
-import meteordevelopment.meteorclient.gui.widgets.containers.WContainer;
-import meteordevelopment.meteorclient.gui.widgets.containers.WVerticalList;
-import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
-import meteordevelopment.meteorclient.gui.widgets.pressable.WMinus;
 import meteordevelopment.meteorclient.settings.*;
-import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.systems.modules.combat.BowAimbot;
-import meteordevelopment.meteorclient.utils.entity.EntityAgeTest;
-import meteordevelopment.meteorclient.utils.entity.SortPriority;
-import meteordevelopment.meteorclient.utils.entity.Target;
-import meteordevelopment.meteorclient.utils.entity.TargetUtils;
-import meteordevelopment.meteorclient.utils.player.PlayerUtils;
-import meteordevelopment.meteorclient.utils.player.Rotations;
+import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.tags.ItemTags;
-import net.minecraft.util.Mth;
-import net.minecraft.world.entity.*;
-import net.minecraft.world.entity.animal.frog.Frog;
-import net.minecraft.world.entity.animal.parrot.Parrot;
-import net.minecraft.world.entity.animal.wolf.Wolf;
-import net.minecraft.world.entity.monster.Enderman;
-import net.minecraft.world.entity.monster.Zoglin;
-import net.minecraft.world.entity.monster.hoglin.Hoglin;
-import net.minecraft.world.entity.monster.piglin.Piglin;
-import net.minecraft.world.entity.monster.zombie.Zombie;
-import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.Item;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.item.Items;
-import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import zgoly.meteorist.Meteorist;
-import zgoly.meteorist.utils.config.MeteoristConfigManager;
 
-import java.util.*;
+import java.util.List;
 
-import static meteordevelopment.meteorclient.gui.renderer.GuiRenderer.COPY;
-import static zgoly.meteorist.utils.MeteoristUtils.calculateFov;
+public class ZSpeed extends Module {
+    private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
-public class ZAimbot extends Module {
-    private final SettingGroup sgFilter = settings.createGroup("Filter");
-    private final SettingGroup sgAim = settings.createGroup("Aim");
-    private final SettingGroup sgTargeting = settings.createGroup("Targeting");
-    private final SettingGroup sgRandomization = settings.createGroup("Randomization");
-    private final SettingGroup sgBowLock = settings.createGroup("Bow Target Lock");
+    public enum Mode {
+        ShulkerOpenSpeed,
+        ShulkerJumpStrafe,
+        AirBuffer,
+        BoatBuffer,
+        BoatOrbit
+    }
 
-    // ===== Filter =====
-    private final Setting<Set<EntityType<?>>> entities = sgFilter.add(new EntityTypeListSetting.Builder()
-            .name("entities").description("Entities to aim at.").onlyAttackable().defaultValue(EntityTypes.PLAYER).build()
-    );
-    private final Setting<Double> range = sgFilter.add(new DoubleSetting.Builder()
-            .name("range").description("The maximum range the entity can be to aim at it.").defaultValue(6.0).min(0).sliderMax(8).build()
-    );
-    private final Setting<EntityAgeTest> passiveMobAgeFilter = sgFilter.add(new EnumSetting.Builder<EntityAgeTest>()
-            .name("passive-mob-age-filter").description("Determines the age of passive mobs to target (animals, villagers).").defaultValue(EntityAgeTest.Adult).build()
-    );
-    private final Setting<EntityAgeTest> hostileMobAgeFilter = sgFilter.add(new EnumSetting.Builder<EntityAgeTest>()
-            .name("hostile-mob-age-filter").description("Determines the age of hostile mobs to target (zombies, piglins, hoglins, zoglins).").defaultValue(EntityAgeTest.Both).build()
-    );
-    private final Setting<Boolean> ignoreNamed = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-named").description("Whether or not to aim at mobs with a name.").defaultValue(false).build()
-    );
-    private final Setting<Boolean> ignorePassive = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-passive").description("Will only aim at sometimes passive mobs if they are targeting you.").defaultValue(true).build()
-    );
-    private final Setting<Boolean> ignoreTamed = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-tamed").description("Will avoid aiming at mobs you tamed.").defaultValue(false).build()
-    );
-    private final Setting<Boolean> ignoreCreative = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-creative").description("Will avoid aiming at players in creative mode.").defaultValue(true).build()
-    );
-    private final Setting<Boolean> ignoreFriends = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-friends").description("Will avoid aiming at players on your friends list.").defaultValue(true).build()
-    );
-    private final Setting<Boolean> ignoreShield = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-shield").description("Will avoid aiming at players who are using a shield.").defaultValue(false).build()
-    );
-    private final Setting<Boolean> useFovRange = sgFilter.add(new BoolSetting.Builder()
-            .name("use-fov-range").description("Restrict aiming to entities within the specified FOV.").defaultValue(true).build()
-    );
-    private final Setting<Double> fovRange = sgFilter.add(new DoubleSetting.Builder()
-            .name("fov-range").description("Maximum Field of View (FOV) range for targeting entities.").sliderRange(0, 180).defaultValue(90).visible(useFovRange::get).build()
-    );
-    private final Setting<Boolean> ignoreWalls = sgFilter.add(new BoolSetting.Builder()
-            .name("ignore-walls").description("Allow aiming through walls.").defaultValue(false).build()
-    );
-    private final Setting<SortPriority> priority = sgFilter.add(new EnumSetting.Builder<SortPriority>()
-            .name("priority").description("Sorting method to prioritize targets within range.").defaultValue(SortPriority.ClosestAngle).build()
-    );
-    private final Setting<OperationMode> itemFilteringMode = sgFilter.add(new EnumSetting.Builder<OperationMode>()
-            .name("item-filtering-mode").description("Defines how held items control aimbot activation.").defaultValue(OperationMode.Blacklist).build()
-    );
-    private final Setting<List<Item>> itemBlacklist = sgFilter.add(new ItemListSetting.Builder()
-            .name("item-blacklist").description("Aimbot will NOT activate when holding these items.").defaultValue(Items.COBWEB).visible(() -> itemFilteringMode.get() == OperationMode.Blacklist).build()
-    );
-    private final Setting<List<Item>> itemWhitelist = sgFilter.add(new ItemListSetting.Builder()
-            .name("item-whitelist").description("Aimbot only activates when holding one of these items.").defaultValue(Items.BOW, Items.CROSSBOW, Items.TRIDENT).visible(() -> itemFilteringMode.get() == OperationMode.Whitelist).build()
+    private final Setting<Mode> mode = sgGeneral.add(new EnumSetting.Builder<Mode>()
+            .name("mode")
+            .description("BoatBuffer — AirBuffer с активацией над лодкой (рабочий метод). BoatOrbit — кручение вокруг лодки.")
+            .defaultValue(Mode.BoatBuffer)
+            .build()
     );
 
-    // ===== Aim =====
-    public final Setting<Double> targetMovementPrediction = sgAim.add(new DoubleSetting.Builder()
-            .name("target-movement-prediction").description("Amount to predict the target's movement when aiming.").min(0).sliderMax(20).defaultValue(0).build()
-    );
-    private final Setting<AimAxes> aimAxes = sgAim.add(new EnumSetting.Builder<AimAxes>()
-            .name("aim-axes").description("Which rotational axes to adjust when aiming.").defaultValue(AimAxes.Both).build()
-    );
-    private final Setting<Target> bodyTarget = sgAim.add(new EnumSetting.Builder<Target>()
-            .name("aim-target").description("Part of the target entity's body to aim at.").defaultValue(Target.Head).build()
-    );
-    private final Setting<Boolean> instantYaw = sgAim.add(new BoolSetting.Builder()
-            .name("instant-yaw").description("Aim horizontally (yaw) at the target entity instantly.").defaultValue(false).build()
-    );
-    private final Setting<Boolean> instantPitch = sgAim.add(new BoolSetting.Builder()
-            .name("instant-pitch").description("Aim vertically (pitch) at the target entity instantly.").defaultValue(false).build()
-    );
-    private final Setting<Boolean> syncYawWithCooldown = sgAim.add(new BoolSetting.Builder()
-            .name("sync-yaw-with-cooldown").description("Synchronize yaw aim speed with attack cooldown progress.").defaultValue(false).visible(() -> !instantYaw.get()).build()
-    );
-    private final Setting<Boolean> syncPitchWithCooldown = sgAim.add(new BoolSetting.Builder()
-            .name("sync-pitch-with-cooldown").description("Synchronize pitch aim speed with attack cooldown progress.").defaultValue(false).visible(() -> !instantPitch.get()).build()
-    );
-    private final Setting<Double> speedYaw = sgAim.add(new DoubleSetting.Builder()
-            .name("speed-yaw").description("Speed at which to adjust horizontal (yaw) aim.").min(0).defaultValue(1).sliderRange(0.1, 10).visible(() -> !instantYaw.get()).build()
-    );
-    private final Setting<Double> speedPitch = sgAim.add(new DoubleSetting.Builder()
-            .name("speed-pitch").description("Speed at which to adjust vertical (pitch) aim.").min(0).defaultValue(1).sliderRange(0.1, 10).visible(() -> !instantPitch.get()).build()
+    // ====== Shulker ======
+    private final Setting<Double> speedMultiplier = sgGeneral.add(new DoubleSetting.Builder()
+            .name("speed-multiplier").description("Множитель скорости (Shulker).")
+            .defaultValue(1.2).min(1.0).sliderMax(1.5)
+            .visible(() -> mode.get() == Mode.ShulkerOpenSpeed || mode.get() == Mode.ShulkerJumpStrafe)
+            .build()
     );
 
-    // ===== Targeting =====
-    private final Setting<Boolean> targetLock = sgTargeting.add(new BoolSetting.Builder()
-            .name("target-lock").description("Lock onto a single nearest player.").defaultValue(true).build()
-    );
-    private final Setting<Double> reactionDelay = sgTargeting.add(new DoubleSetting.Builder()
-            .name("reaction-delay").description("Delay (ms) before aiming at a target that just became invisible.").defaultValue(0).min(0).sliderMax(1000).build()
-    );
-    private final Setting<Boolean> stopWhenInsideHitbox = sgTargeting.add(new BoolSetting.Builder()
-            .name("stop-when-inside-hitbox").description("Stop aiming once the crosshair is inside the target's hitbox.").defaultValue(false).build()
+    private final Setting<Integer> openDelay = sgGeneral.add(new IntSetting.Builder()
+            .name("open-delay").description("Задержка после открытия шалкера.")
+            .defaultValue(2).min(0).sliderMax(10)
+            .visible(() -> mode.get() == Mode.ShulkerOpenSpeed || mode.get() == Mode.ShulkerJumpStrafe)
+            .build()
     );
 
-    // ===== Bow Target Lock =====
-    private final Setting<Boolean> bowTargetLock = sgBowLock.add(new BoolSetting.Builder()
-            .name("enabled").description("When holding a bow/crossbow, lock onto one player.").defaultValue(false).build()
-    );
-    private final Setting<Double> bowLockRange = sgBowLock.add(new DoubleSetting.Builder()
-            .name("lock-range").description("Max distance to keep the bow lock.").defaultValue(6.0).min(1.0).sliderMax(16.0).visible(bowTargetLock::get).build()
-    );
-    private final Setting<Boolean> bowLockOnlyPlayers = sgBowLock.add(new BoolSetting.Builder()
-            .name("only-players").description("Only lock onto players.").defaultValue(true).visible(bowTargetLock::get).build()
-    );
-    private final Setting<Boolean> bowLockIgnoreFov = sgBowLock.add(new BoolSetting.Builder()
-            .name("ignore-fov").description("Ignore FOV when acquiring bow target.").defaultValue(true).visible(bowTargetLock::get).build()
-    );
-    private final Setting<Boolean> bowLockIgnoreWalls = sgBowLock.add(new BoolSetting.Builder()
-            .name("ignore-walls").description("Allow bow lock acquisition through walls.").defaultValue(true).visible(bowTargetLock::get).build()
-    );
-    private final Setting<Boolean> bowLockResetOnWeaponChange = sgBowLock.add(new BoolSetting.Builder()
-            .name("reset-on-weapon-change").description("Drop the lock when you stop holding a bow.").defaultValue(false).visible(bowTargetLock::get).build()
+    // ====== AirBuffer / BoatBuffer ======
+    private final Setting<Double> bufferRate = sgGeneral.add(new DoubleSetting.Builder()
+            .name("buffer-rate").description("Скорость накопления импульса за тик.")
+            .defaultValue(0.250).min(0.01).sliderMax(0.5)
+            .visible(() -> mode.get() == Mode.AirBuffer || mode.get() == Mode.BoatBuffer)
+            .build()
     );
 
-    // ===== Randomization =====
-    private final Setting<Boolean> randomizeSpeed = sgRandomization.add(new BoolSetting.Builder()
-            .name("randomize-speed").description("Randomly vary aim speed to avoid perfect curves.").defaultValue(false).build()
-    );
-    private final Setting<Double> randomizeSpeedRange = sgRandomization.add(new DoubleSetting.Builder()
-            .name("randomize-speed-range").description("Randomization range (0.3 = +/-30%).").defaultValue(0.3).min(0.05).sliderMax(1).visible(randomizeSpeed::get).build()
-    );
-    private final Setting<Double> randomizeInterval = sgRandomization.add(new DoubleSetting.Builder()
-            .name("randomize-interval").description("Interval (ms) to re-roll the speed multiplier.").defaultValue(500).min(50).sliderMax(2000).visible(randomizeSpeed::get).build()
-    );
-    private final Setting<Boolean> nonLinearAim = sgRandomization.add(new BoolSetting.Builder()
-            .name("non-linear-aim").description("Add gaussian noise to aim.").defaultValue(false).build()
-    );
-    private final Setting<Double> nonLinearStrength = sgRandomization.add(new DoubleSetting.Builder()
-            .name("non-linear-strength").description("Strength of the aim noise.").defaultValue(0.15).min(0.01).sliderMax(1).visible(nonLinearAim::get).build()
+    private final Setting<Integer> bufferTicks = sgGeneral.add(new IntSetting.Builder()
+            .name("buffer-ticks").description("Сколько тиков копить импульс.")
+            .defaultValue(5).min(3).sliderMax(10)
+            .visible(() -> mode.get() == Mode.AirBuffer || mode.get() == Mode.BoatBuffer)
+            .build()
     );
 
-    // ===== State =====
-    private final List<AimTrajectory> trajectories = new ArrayList<>();
-    private final Random random = new Random();
-    private LivingEntity lockedTarget = null;
-    private LivingEntity bowLockedTarget = null;
-    private long invisibleSince = 0;
-    private long lastRandomizeTime = 0;
-    private double currentRandomMultiplier = 1.0;
+    private final Setting<Boolean> releaseAtApex = sgGeneral.add(new BoolSetting.Builder()
+            .name("release-at-apex").description("Выбрасывать только на пике прыжка.")
+            .defaultValue(true)
+            .visible(() -> mode.get() == Mode.AirBuffer || mode.get() == Mode.BoatBuffer)
+            .build()
+    );
 
-    public ZAimbot() {
-        super(Meteorist.CATEGORY, "z-aimbot", "Smart aimbot with bow target lock.");
+    // ====== Boat-specific ======
+    private final Setting<Double> boatScanRadius = sgGeneral.add(new DoubleSetting.Builder()
+            .name("boat-scan-radius").description("Радиус поиска лодок.")
+            .defaultValue(4.0).min(1.0).sliderMax(8.0)
+            .visible(() -> mode.get() == Mode.BoatBuffer || mode.get() == Mode.BoatOrbit)
+            .build()
+    );
+
+    private final Setting<Double> jumpTriggerDistance = sgGeneral.add(new DoubleSetting.Builder()
+            .name("jump-trigger-distance").description("Дистанция для прыжка к лодке.")
+            .defaultValue(2.0).min(0.5).sliderMax(4.0)
+            .visible(() -> mode.get() == Mode.BoatBuffer || mode.get() == Mode.BoatOrbit)
+            .build()
+    );
+
+    private final Setting<Double> bufferBoatRadius = sgGeneral.add(new DoubleSetting.Builder()
+            .name("buffer-boat-radius").description("Горизонтальный радиус активации буфера над лодкой.")
+            .defaultValue(2.0).min(0.5).sliderMax(4.0)
+            .visible(() -> mode.get() == Mode.BoatBuffer || mode.get() == Mode.BoatOrbit)
+            .build()
+    );
+
+    private final Setting<Boolean> autoPlaceBoat = sgGeneral.add(new BoolSetting.Builder()
+            .name("auto-place-boat").description("Авто-установка лодки, если рядом нет.")
+            .defaultValue(false)
+            .visible(() -> mode.get() == Mode.BoatBuffer || mode.get() == Mode.BoatOrbit)
+            .build()
+    );
+
+    // ====== BoatOrbit ======
+    private final Setting<Double> orbitRadius = sgGeneral.add(new DoubleSetting.Builder()
+            .name("orbit-radius").description("Радиус кручения вокруг лодки.")
+            .defaultValue(1.5).min(0.8).sliderMax(2.5)
+            .visible(() -> mode.get() == Mode.BoatOrbit)
+            .build()
+    );
+
+    private final Setting<Double> orbitSpeed = sgGeneral.add(new DoubleSetting.Builder()
+            .name("orbit-speed").description("Скорость кручения (блоков/тик).")
+            .defaultValue(0.35).min(0.1).sliderMax(0.8)
+            .visible(() -> mode.get() == Mode.BoatOrbit)
+            .build()
+    );
+
+    // ====== State ======
+    private boolean shulkerOpen = false;
+    private int delayTicks = 0;
+    private double bufferedX = 0, bufferedZ = 0;
+    private int bufferTickCounter = 0;
+    private boolean bufferReleased = false;
+    private int boatPlaceCooldown = 0;
+
+    public ZSpeed() {
+        super(Meteorist.CATEGORY, "z-speed", "Grim speed bypass (AirBuffer / BoatBuffer / BoatOrbit).");
     }
 
     @Override
     public void onActivate() {
-        lockedTarget = null;
-        bowLockedTarget = null;
-        invisibleSince = 0;
-        lastRandomizeTime = 0;
-        currentRandomMultiplier = 1.0;
+        resetAll();
     }
 
     @Override
     public void onDeactivate() {
-        lockedTarget = null;
-        bowLockedTarget = null;
-        invisibleSince = 0;
+        if (mc.player != null) {
+            try { mc.player.closeContainer(); } catch (Exception ignored) {}
+        }
+        resetAll();
+    }
+
+    private void resetAll() {
+        shulkerOpen = false;
+        delayTicks = 0;
+        bufferedX = 0; bufferedZ = 0;
+        bufferTickCounter = 0;
+        bufferReleased = false;
+        boatPlaceCooldown = 0;
+    }
+
+    private void resetBuffer() {
+        bufferedX = 0; bufferedZ = 0;
+        bufferTickCounter = 0;
+        bufferReleased = false;
     }
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
-        updateBowLock();
-        if (!targetLock.get()) {
-            lockedTarget = null;
-        } else if (lockedTarget == null || lockedTarget.isRemoved() || !lockedTarget.isAlive()) {
-            lockedTarget = findNearestPlayer();
+
+        switch (mode.get()) {
+            case ShulkerOpenSpeed -> handleShulkerOpenSpeed();
+            case ShulkerJumpStrafe -> handleShulkerJumpStrafe();
+            case AirBuffer -> handleAirBuffer();
+            case BoatBuffer -> handleBoatBuffer();
+            case BoatOrbit -> handleBoatOrbit();
         }
     }
 
-    private void updateBowLock() {
-        if (!bowTargetLock.get()) { bowLockedTarget = null; return; }
-        if (!isHoldingBow()) {
-            if (bowLockResetOnWeaponChange.get()) bowLockedTarget = null;
+    // ==========================================================
+    // SHULKER
+    // ==========================================================
+    private void handleShulkerOpenSpeed() {
+        if (!shulkerOpen) { tryOpenShulker(); return; }
+        if (delayTicks > 0) { delayTicks--; return; }
+        if (!mc.player.input.hasForwardImpulse()) return;
+        double mult = speedMultiplier.get();
+        Vec3 d = mc.player.getDeltaMovement();
+        mc.player.setDeltaMovement(d.x * mult, d.y, d.z * mult);
+    }
+
+    private void handleShulkerJumpStrafe() {
+        if (!shulkerOpen) { tryOpenShulker(); return; }
+        if (delayTicks > 0) { delayTicks--; return; }
+        if (mc.player.onGround() && mc.player.input.hasForwardImpulse()) {
+            mc.player.jumpFromGround();
+        }
+        if (!mc.player.onGround() && mc.player.getDeltaMovement().y < 0) {
+            double mult = speedMultiplier.get();
+            Vec3 d = mc.player.getDeltaMovement();
+            mc.player.setDeltaMovement(d.x * mult, d.y, d.z * mult);
+        }
+    }
+
+    private void tryOpenShulker() {
+        int slot = InvUtils.findInHotbar(s -> s.is(Items.SHULKER_BOX)).slot();
+        if (slot == -1) return;
+        InvUtils.swap(slot, true);
+        mc.gameMode.useItem(mc.player, InteractionHand.MAIN_HAND);
+        InvUtils.swapBack();
+        shulkerOpen = true;
+        delayTicks = openDelay.get();
+    }
+
+    // ==========================================================
+    // AIR BUFFER
+    // ==========================================================
+    private void handleAirBuffer() {
+        if (mc.player.onGround()) { resetBuffer(); return; }
+        applyBufferLogic();
+    }
+
+    private void applyBufferLogic() {
+        if (mc.player.getDeltaMovement().y > 0 && !bufferReleased) {
+            bufferTickCounter++;
+            Vec3 look = mc.player.getLookAngle();
+            bufferedX += look.x * bufferRate.get();
+            bufferedZ += look.z * bufferRate.get();
+
+            boolean release = releaseAtApex.get()
+                    ? bufferTickCounter >= bufferTicks.get() && Math.abs(mc.player.getDeltaMovement().y) < 0.05
+                    : bufferTickCounter >= bufferTicks.get();
+
+            if (release) {
+                Vec3 d = mc.player.getDeltaMovement();
+                mc.player.setDeltaMovement(d.x + bufferedX, d.y, d.z + bufferedZ);
+                bufferReleased = true;
+            }
+        }
+    }
+
+    // ==========================================================
+    // BOAT BUFFER
+    // ==========================================================
+    private void handleBoatBuffer() {
+        if (boatPlaceCooldown > 0) { boatPlaceCooldown--; return; }
+
+        Entity boat = findBoatNearby(boatScanRadius.get());
+
+        if (boat == null) {
+            if (autoPlaceBoat.get()) tryPlaceBoat();
+            if (mc.player.onGround()) resetBuffer();
             return;
         }
-        if (bowLockedTarget != null) {
-            boolean invalid = bowLockedTarget.isRemoved()
-                    || !bowLockedTarget.isAlive()
-                    || mc.player.distanceToSqr(bowLockedTarget) > bowLockRange.get() * bowLockRange.get()
-                    || (bowLockOnlyPlayers.get() && !(bowLockedTarget instanceof Player));
-            if (invalid) bowLockedTarget = null;
-        }
-        if (bowLockedTarget == null) bowLockedTarget = findBowLockTarget();
-    }
 
-    private LivingEntity findNearestPlayer() {
-        if (mc.level == null || mc.player == null) return null;
-        LivingEntity best = null;
-        double bestDist = Double.MAX_VALUE;
-        for (Player p : mc.level.players()) {
-            if (p == mc.player) continue;
-            if (!entityCheck(p)) continue;
-            double d = mc.player.distanceToSqr(p);
-            if (d < bestDist) { bestDist = d; best = p; }
-        }
-        return best;
-    }
-
-    private LivingEntity findBowLockTarget() {
-        if (mc.level == null || mc.player == null) return null;
-        LivingEntity best = null;
-        double bestDist = bowLockRange.get() * bowLockRange.get();
-        for (Player p : mc.level.players()) {
-            if (p == mc.player) continue;
-            if (!bowEntityCheck(p)) continue;
-            double d = mc.player.distanceToSqr(p);
-            if (d < bestDist) { bestDist = d; best = p; }
-        }
-        return best;
-    }
-
-    private boolean bowEntityCheck(Entity entity) {
-        if (entity == mc.player || entity == mc.getCameraEntity()) return false;
-        if (!entity.isAlive()) return false;
-        if (entity instanceof LivingEntity living && living.isDeadOrDying()) return false;
-        if (mc.player.distanceToSqr(entity) > bowLockRange.get() * bowLockRange.get()) return false;
-        if (!entities.get().contains(entity.getType())) return false;
-        if (ignoreNamed.get() && entity.hasCustomName()) return false;
-        if (ignoreTamed.get() && entity instanceof OwnableEntity ownable && Objects.equals(ownable.getOwner(), mc.player)) return false;
-        if (ignorePassive.get() && isPassive(entity)) return false;
-        if (entity instanceof Player player) {
-            if (ignoreCreative.get() && player.isCreative()) return false;
-            if (ignoreFriends.get() && !Friends.get().shouldAttack(player)) return false;
-            if (ignoreShield.get() && player.isBlocking()) return false;
-        }
-        if (!bowLockIgnoreFov.get() && useFovRange.get() && calculateFov(mc.player, entity) > fovRange.get()) return false;
-        if (!bowLockIgnoreWalls.get() && !ignoreWalls.get() && !PlayerUtils.canSeeEntity(entity)) return false;
-        return true;
-    }
-
-    @EventHandler
-    private void onRender3D(Render3DEvent event) {
-        if (mc.player == null || mc.level == null) return;
-        Entity target = getCurrentTarget();
-        if (target == null) return;
-
-        Item heldItem = mc.player.getMainHandItem().getItem();
-        if (itemFilteringMode.get() == OperationMode.Blacklist
-                ? itemBlacklist.get().contains(heldItem)
-                : !itemWhitelist.get().contains(heldItem)) return;
-
-        long now = System.currentTimeMillis();
-        if (reactionDelay.get() > 0) {
-            boolean visible = PlayerUtils.canSeeEntity(target);
-            if (!visible) {
-                if (invisibleSince == 0) invisibleSince = now;
-                if (now - invisibleSince < reactionDelay.get().longValue()) return;
-            } else invisibleSince = 0;
-        }
-
-        if (stopWhenInsideHitbox.get() && isCrosshairInsideHitbox(target)) return;
-        updateRandomMultiplier();
-        aim(mc.player, target);
-    }
-
-    private Entity getCurrentTarget() {
-        if (bowTargetLock.get() && isHoldingBow() && bowLockedTarget != null) {
-            if (bowLockedTarget.isRemoved()
-                    || !bowLockedTarget.isAlive()
-                    || mc.player.distanceToSqr(bowLockedTarget) > bowLockRange.get() * bowLockRange.get()) {
-                return null;
-            }
-            return bowLockedTarget;
-        }
-        if (targetLock.get()) {
-            if (lockedTarget == null || lockedTarget.isRemoved() || !lockedTarget.isAlive()) {
-                lockedTarget = findNearestPlayer();
-            }
-            return lockedTarget;
-        }
-        return TargetUtils.get(this::entityCheck, priority.get());
-    }
-
-    private void updateRandomMultiplier() {
-        if (!randomizeSpeed.get()) { currentRandomMultiplier = 1.0; return; }
-        long now = System.currentTimeMillis();
-        if (now - lastRandomizeTime >= randomizeInterval.get().longValue()) {
-            double r = randomizeSpeedRange.get();
-            currentRandomMultiplier = 1.0 + (random.nextDouble() * 2 - 1) * r;
-            lastRandomizeTime = now;
-        }
-    }
-
-    private boolean isCrosshairInsideHitbox(Entity target) {
-        Vec3 eye = mc.player.getEyePosition(1.0f);
-        Vec3 look = mc.player.getViewVector(1.0f);
-        Vec3 end = eye.add(look.scale(6.0));
-        return target.getBoundingBox().clip(eye, end).isPresent();
-    }
-
-    private boolean entityCheck(Entity entity) {
-        if (entity == mc.player || entity == mc.getCameraEntity()) return false;
-        if (!entity.isAlive()) return false;
-        if (entity instanceof LivingEntity livingEntity && livingEntity.isDeadOrDying()) return false;
-        if (!PlayerUtils.isWithin(entity, range.get())) return false;
-        if (!entities.get().contains(entity.getType())) return false;
-        if (ignoreNamed.get() && entity.hasCustomName()) return false;
-        if (ignoreTamed.get() && entity instanceof OwnableEntity ownable && Objects.equals(ownable.getOwner(), mc.player)) return false;
-        if (ignorePassive.get() && isPassive(entity)) return false;
-        if (entity instanceof Player player) {
-            if (ignoreCreative.get() && player.isCreative()) return false;
-            if (ignoreFriends.get() && !Friends.get().shouldAttack(player)) return false;
-            if (ignoreShield.get() && player.isBlocking()) return false;
-        }
-        if (entity instanceof LivingEntity livingEntity) {
-            if (entity instanceof Zombie || entity instanceof Piglin || entity instanceof Hoglin || entity instanceof Zoglin) {
-                return hostileMobAgeFilter.get().test(livingEntity);
-            }
-            if (entity instanceof AgeableMob && (!(entity instanceof Frog || entity instanceof Parrot))) {
-                return passiveMobAgeFilter.get().test(livingEntity);
+        if (mc.player.onGround() && mc.player.input.hasForwardImpulse() && isBoatInFront(boat)) {
+            if (horizontalDistance(mc.player.position(), boat.position()) < jumpTriggerDistance.get()) {
+                mc.player.jumpFromGround();
             }
         }
-        if (useFovRange.get() && calculateFov(mc.player, entity) > fovRange.get()) return false;
-        return ignoreWalls.get() || PlayerUtils.canSeeEntity(entity);
-    }
 
-    private boolean isPassive(Entity entity) {
-        return switch (entity) {
-            case Enderman enderman -> !enderman.isCreepy();
-            case ZombifiedPiglin piglin -> !piglin.isAggressive();
-            case Wolf wolf -> !wolf.isAggressive();
-            default -> false;
-        };
-    }
-
-    private boolean isHoldingBow() {
-        if (mc.player == null) return false;
-        Item item = mc.player.getMainHandItem().getItem();
-        return item == Items.BOW || item == Items.CROSSBOW;
-    }
-
-    private void aim(LivingEntity player, Entity target) {
-        Vec3 predictedPos = target.position().add(target.getDeltaMovement().scale(targetMovementPrediction.get()));
-        float yaw = (float) Rotations.getYaw(predictedPos);
-
-        float pitch;
-        Item usedItem = mc.player.getMainHandItem().getItem();
-        AimTrajectory matchingTrajectory = trajectories.stream()
-                .filter(t -> t.items.get().contains(usedItem))
-                .findFirst()
-                .orElse(null);
-
-        if (matchingTrajectory != null) {
-            pitch = calculatePitchWithTrajectory(player, target, matchingTrajectory);
-        } else {
-            pitch = (float) Rotations.getPitch(target, bodyTarget.get());
-        }
-
-        float yawDifference = Mth.wrapDegrees(yaw - player.getYRot());
-        float pitchDifference = Mth.wrapDegrees(pitch - player.getXRot());
-
-        if (instantYaw.get()) {
-            if (aimAxes.get() == AimAxes.Both || aimAxes.get() == AimAxes.OnlyYaw) player.setYRot(yaw);
-        } else if (aimAxes.get() == AimAxes.Both || aimAxes.get() == AimAxes.OnlyYaw) {
-            float cooldownProgress = syncYawWithCooldown.get() ? mc.player.getAttackStrengthScale(0) : 1;
-            float yawSpeedFactor = speedYaw.get().floatValue() / 10;
-            if (randomizeSpeed.get()) yawSpeedFactor *= (float) currentRandomMultiplier;
-            if (nonLinearAim.get()) yawSpeedFactor *= 1.0f + (float) (random.nextGaussian() * nonLinearStrength.get());
-            player.setYRot(player.getYRot() + yawDifference * cooldownProgress * yawSpeedFactor);
-        }
-
-        if (instantPitch.get()) {
-            if (aimAxes.get() == AimAxes.Both || aimAxes.get() == AimAxes.OnlyPitch) player.setXRot(pitch);
-        } else if (aimAxes.get() == AimAxes.Both || aimAxes.get() == AimAxes.OnlyPitch) {
-            float cooldownProgress = syncPitchWithCooldown.get() ? mc.player.getAttackStrengthScale(0) : 1;
-            float pitchSpeedFactor = speedPitch.get().floatValue() / 10;
-            if (randomizeSpeed.get()) pitchSpeedFactor *= (float) currentRandomMultiplier;
-            if (nonLinearAim.get()) pitchSpeedFactor *= 1.0f + (float) (random.nextGaussian() * nonLinearStrength.get());
-            player.setXRot(player.getXRot() + pitchDifference * cooldownProgress * pitchSpeedFactor);
+        if (!mc.player.onGround() && isPlayerOverBoat(boat)) {
+            applyBufferLogic();
+        } else if (mc.player.onGround()) {
+            resetBuffer();
         }
     }
 
-    private float calculatePitchWithTrajectory(LivingEntity player, Entity target, AimTrajectory traj) {
-        Vec3 playerEye = player.getEyePosition();
-        Vec3 targetPos = target.position().add(0, target.getBoundingBox().getYsize() / 2, 0);
-        double dx = targetPos.x - playerEye.x;
-        double dy = targetPos.y - playerEye.y;
-        double dz = targetPos.z - playerEye.z;
-        double hDist = Math.sqrt(dx * dx + dz * dz);
-        if (hDist == 0) return 0;
-        double g = 0.006 * traj.gravity.get();
-        double v = traj.velocityScale.get();
-        double vSq = v * v;
-        double sqrtPart = vSq * vSq - g * (g * hDist * hDist + 2 * dy * vSq);
-        if (sqrtPart < 0) return (float) Rotations.getPitch(target, bodyTarget.get());
-        double pitchRad = Math.atan((vSq - Math.sqrt(sqrtPart)) / (g * hDist));
-        return (float) -Math.toDegrees(pitchRad);
-    }
+    // ==========================================================
+    // BOAT ORBIT
+    // ==========================================================
+    private void handleBoatOrbit() {
+        if (boatPlaceCooldown > 0) { boatPlaceCooldown--; return; }
 
-    @Override
-    public WWidget getWidget(GuiTheme theme) {
-        WVerticalList list = theme.verticalList();
-        fillWidget(theme, list);
-        return list;
-    }
-
-    private void fillWidget(GuiTheme theme, WVerticalList list) {
-        list.clear();
-        for (AimTrajectory trajectory : trajectories) {
-            list.add(theme.settings(trajectory.settings)).expandX();
-            WContainer controls = list.add(theme.horizontalList()).widget();
-            if (trajectories.size() > 1) {
-                WContainer moveContainer = controls.add(theme.horizontalList()).expandX().widget();
-                int index = trajectories.indexOf(trajectory);
-                if (index > 0) {
-                    WButton moveUp = moveContainer.add(theme.button(Meteorist.ARROW_UP)).expandX().widget();
-                    moveUp.tooltip = "Move trajectory up.";
-                    moveUp.action = () -> { trajectories.remove(index); trajectories.add(index - 1, trajectory); fillWidget(theme, list); };
-                }
-                if (index < trajectories.size() - 1) {
-                    WButton moveDown = moveContainer.add(theme.button(Meteorist.ARROW_DOWN)).expandX().widget();
-                    moveDown.tooltip = "Move trajectory down.";
-                    moveDown.action = () -> { trajectories.remove(index); trajectories.add(index + 1, trajectory); fillWidget(theme, list); };
-                }
-            }
-            WButton copy = controls.add(theme.button(COPY)).widget();
-            copy.tooltip = "Duplicate trajectory.";
-            copy.action = () -> { trajectories.add(trajectories.indexOf(trajectory), trajectory.copy()); fillWidget(theme, list); };
-            WMinus remove = controls.add(theme.minus()).widget();
-            remove.tooltip = "Remove trajectory.";
-            remove.action = () -> { trajectories.remove(trajectory); fillWidget(theme, list); };
+        Entity boat = findBoatNearby(boatScanRadius.get());
+        if (boat == null) {
+            if (autoPlaceBoat.get()) tryPlaceBoat();
+            return;
         }
-        if (!trajectories.isEmpty()) list.add(theme.horizontalSeparator()).expandX();
 
-        WContainer controls = list.add(theme.horizontalList()).expandX().widget();
-        WButton add = controls.add(theme.button("Add Trajectory")).expandX().widget();
-        add.action = () -> { trajectories.add(new AimTrajectory()); fillWidget(theme, list); };
-        WButton removeAll = controls.add(theme.button("Remove All Trajectories")).expandX().widget();
-        removeAll.action = () -> { trajectories.clear(); fillWidget(theme, list); };
+        if (mc.player.onGround()) {
+            mc.player.jumpFromGround();
+            return;
+        }
 
-        MeteoristConfigManager.configManager(theme, list, this);
+        if (!isPlayerOverBoat(boat)) return;
+
+        Vec3 boatPos = boat.position();
+        Vec3 playerPos = mc.player.position();
+        double dx = playerPos.x - boatPos.x;
+        double dz = playerPos.z - boatPos.z;
+        double dist = Math.sqrt(dx * dx + dz * dz);
+        if (dist < 0.01) return;
+
+        double tx = -dz / dist;
+        double tz =  dx / dist;
+
+        double radialError = dist - orbitRadius.get();
+        double rx = (dx / dist) * radialError * -0.5;
+        double rz = (dz / dist) * radialError * -0.5;
+
+        double speed = orbitSpeed.get();
+        mc.player.setDeltaMovement(
+                tx * speed + rx,
+                mc.player.getDeltaMovement().y,
+                tz * speed + rz
+        );
     }
 
-    public enum OperationMode { Blacklist, Whitelist }
-    public enum AimAxes { Both, OnlyYaw, OnlyPitch }
+    // ==========================================================
+    // УТИЛИТЫ
+    // ==========================================================
+    private Entity findBoatNearby(double radius) {
+        AABB aabb = mc.player.getBoundingBox().inflate(radius);
+        List<Entity> boats = mc.level.getEntitiesOfClass(Entity.class, aabb, this::isBoatEntity);
+        return boats.isEmpty() ? null : boats.get(0);
+    }
+
+    private boolean isBoatEntity(Entity e) {
+        String n = e.getClass().getSimpleName().toLowerCase();
+        return n.contains("boat") || n.contains("raft");
+    }
+
+    private boolean isBoatInFront(Entity boat) {
+        Vec3 look = mc.player.getLookAngle();
+        Vec3 to = boat.position().subtract(mc.player.position());
+        return (look.x * to.x + look.z * to.z) > 0;
+    }
+
+    private boolean isPlayerOverBoat(Entity boat) {
+        double dx = mc.player.getX() - boat.getX();
+        double dz = mc.player.getZ() - boat.getZ();
+        double horiz = Math.sqrt(dx * dx + dz * dz);
+        boolean above = mc.player.getY() > boat.getY() + 0.2;
+        return horiz < bufferBoatRadius.get() && above;
+    }
+
+    private double horizontalDistance(Vec3 a, Vec3 b) {
+        double dx = a.x - b.x, dz = a.z - b.z;
+        return Math.sqrt(dx * dx + dz * dz);
+    }
+
+    private void tryPlaceBoat() {
+        if (mc.player.getLookAngle().y > 0.5) return;
+        int slot = InvUtils.findInHotbar(s -> {
+            String n = s.getItem().toString().toLowerCase();
+            return n.contains("boat") || n.contains("raft");
+        }).slot();
+        if (slot == -1) return;
+        InvUtils.swap(slot, true);
+        mc.gameMode.useItem(mc.player, InteractionHand.MAIN_HAND);
+        InvUtils.swapBack();
+        boatPlaceCooldown = 3;
+    }
 }
