@@ -5,7 +5,7 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.utils.misc.input.Input;
+import meteordevelopment.meteorclient.utils.entity.Target; // <--- ДОБАВЛЕН ИМПОРТ
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.orbit.EventHandler;
@@ -180,7 +180,7 @@ public class ZAimbot extends Module {
         sample.deltaYaw = deltaYaw;
         sample.deltaPitch = deltaPitch;
         sample.distance = target != null ? mc.player.distanceTo(target) : -1;
-        sample.attacking = false; // Записываем, но не используем для триггера
+        sample.attacking = false;
 
         memoryIndex = (memoryIndex + 1) % MEMORY_CAPACITY;
         if (memorySize < MEMORY_CAPACITY) memorySize++;
@@ -226,7 +226,6 @@ public class ZAimbot extends Module {
         speedYaw = Mth.clamp(speedYaw, 0.5f, 35.0f);
         speedPitch = Mth.clamp(speedPitch, 0.5f, 20.0f);
 
-        // АВТО-СНАП: триггербот включён, кулдаун готов, мы близко к цели
         boolean isClose = Math.abs(yawDiff) < aiSnapDistance.get() && Math.abs(pitchDiff) < aiSnapDistance.get();
         boolean canAttack = mc.player.getAttackStrengthScale(0.5f) > 0.9f;
         if (triggerbot.get() && isClose && canAttack) {
@@ -250,7 +249,6 @@ public class ZAimbot extends Module {
 
         LivingEntity livingEntity = (LivingEntity) hitEntity;
 
-        // --- Логика разбития щита ---
         if (shieldMode.get() == ShieldMode.Break) {
             if (shieldState == ShieldState.Idle && livingEntity.isBlocking()) {
                 int axeSlot = InvUtils.findInHotbar(stack -> stack.is(ItemTags.AXES)).slot();
@@ -294,19 +292,16 @@ public class ZAimbot extends Module {
             if (shieldState != ShieldState.Idle) return;
         }
 
-        // --- Проверка падения (OnFall) ---
         OnFallMode currOnFallMode = onFallMode.get();
         if (currOnFallMode != OnFallMode.None) {
             float onFall = currOnFallMode == OnFallMode.Value ? onFallValue.get().floatValue() : randomOnFallFloat;
             if (!(mc.player.fallDistance > onFall)) return;
         }
 
-        // --- Проверка скорости удара (HitSpeed) ---
         HitSpeedMode currHitSpeedMode = hitSpeedMode.get();
         float hitSpeed = currHitSpeedMode == HitSpeedMode.Value ? hitSpeedValue.get().floatValue() : randomHitSpeedFloat;
         if (currHitSpeedMode != HitSpeedMode.None && (mc.player.getAttackStrengthScale(hitSpeed) * 17.0F) < 16) return;
 
-        // --- Рандомный мисс на критах ---
         boolean isCrit = mc.player.fallDistance > 0.0F && !mc.player.onGround() && !mc.player.onClimbable() && !mc.player.isInWater() && !mc.player.hasEffect(MobEffects.BLINDNESS) && !mc.player.isPassenger();
         if (isCrit && missOnCrit.get()) {
             currentCrits++;
@@ -321,7 +316,6 @@ public class ZAimbot extends Module {
             }
         }
 
-        // --- АТАКА ---
         mc.gameMode.attack(mc.player, livingEntity);
         mc.player.swing(InteractionHand.MAIN_HAND, mc.player.getItemInHand(InteractionHand.MAIN_HAND).getAttackAnimation(), false);
 
