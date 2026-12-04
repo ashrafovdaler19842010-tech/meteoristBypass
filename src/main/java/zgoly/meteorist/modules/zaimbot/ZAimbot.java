@@ -1,363 +1,481 @@
 package zgoly.meteorist.modules.zaimbot;
 
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
-import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.gui.GuiTheme;
+import meteordevelopment.meteorclient.gui.widgets.WWidget;
+import meteordevelopment.meteorclient.gui.widgets.containers.WContainer;
+import meteordevelopment.meteorclient.gui.widgets.containers.WVerticalList;
+import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
+import meteordevelopment.meteorclient.gui.widgets.pressable.WMinus;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.combat.BowAimbot;
+import meteordevelopment.meteorclient.utils.entity.EntityAgeTest;
+import meteordevelopment.meteorclient.utils.entity.SortPriority;
 import meteordevelopment.meteorclient.utils.entity.Target;
+import meteordevelopment.meteorclient.utils.entity.TargetUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.util.Mth;
-import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.AgeableMob;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.OwnableEntity;
+import net.minecraft.world.entity.animal.frog.Frog;
+import net.minecraft.world.entity.animal.parrot.Parrot;
+import net.minecraft.world.entity.animal.wolf.Wolf;
+import net.minecraft.world.entity.monster.Enderman;
+import net.minecraft.world.entity.monster.Zoglin;
+import net.minecraft.world.entity.monster.hoglin.Hoglin;
+import net.minecraft.world.entity.monster.piglin.Piglin;
+import net.minecraft.world.entity.monster.zombie.Zombie;
+import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.phys.AABB;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.Vec3;
 import zgoly.meteorist.Meteorist;
+import zgoly.meteorist.utils.config.MeteoristConfigManager;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+
+import static meteordevelopment.meteorclient.gui.renderer.GuiRenderer.COPY;
+import static zgoly.meteorist.utils.MeteoristUtils.calculateFov;
 
 public class ZAimbot extends Module {
-    private final SettingGroup sgGeneral = settings.getDefaultGroup();
-    private final SettingGroup sgNeuro = settings.createGroup("Neuro Rotation");
+    private final SettingGroup sgFilter = settings.createGroup("Filter");
+    private final SettingGroup sgAim = settings.createGroup("Aim");
 
-    // ==========================================================
-    // НАСТРОЙКИ ЦЕЛИ
-    // ==========================================================
-    private final Setting<Set<EntityType<?>>> entities = sgGeneral.add(new EntityTypeListSetting.Builder()
-            .name("entities").description("Entities to aim at.").onlyAttackable().defaultValue(EntityTypes.PLAYER).build());
-    private final Setting<Double> range = sgGeneral.add(new DoubleSetting.Builder()
-            .name("range").description("Targeting range.").defaultValue(4.5).min(0).sliderMax(6).build());
-    private final Setting<Boolean> ignoreFriends = sgGeneral.add(new BoolSetting.Builder()
-            .name("ignore-friends").description("Don't aim at friends.").defaultValue(true).build());
-    
-    // ==========================================================
-    // НАСТРОЙКИ NEURO ROTATION (ИЗ ПРОМПТА)
-    // ==========================================================
-    private final Setting<Boolean> neuroEnabled = sgNeuro.add(new BoolSetting.Builder()
-            .name("enabled").description("Enable Neuro Rotation (Stateful Controller).").defaultValue(true).build());
-    private final Setting<Double> baseYawSpeed = sgNeuro.add(new DoubleSetting.Builder()
-            .name("base-yaw-speed").description("Base speed for Yaw (case 'RW').").defaultValue(52.0).min(1.0).sliderMax(100.0).build());
-    private final Setting<Double> basePitchSpeed = sgNeuro.add(new DoubleSetting.Builder()
-            .name("base-pitch-speed").description("Base speed for Pitch (case 'RW').").defaultValue(44.0).min(1.0).sliderMax(100.0).build());
-    private final Setting<Double> maxChangeAttack = sgNeuro.add(new DoubleSetting.Builder()
-            .name("max-change-attack").description("Maximum rotation change per tick while attacking.").defaultValue(38.0).min(1.0).sliderMax(50.0).build());
-    private final Setting<Double> maxChangeNormal = sgNeuro.add(new DoubleSetting.Builder()
-            .name("max-change-normal").description("Maximum rotation change per tick normally.").defaultValue(28.0).min(1.0).sliderMax(50.0).build());
-    private final Setting<Double> baseSmoothFactor = sgNeuro.add(new DoubleSetting.Builder()
-            .name("smooth-factor").description("Base smoothing factor (0.78 - 1.0).").defaultValue(0.78).min(0.1).sliderMax(1.0).build());
-    
-    private final Setting<Boolean> triggerbotEnabled = sgNeuro.add(new BoolSetting.Builder()
-            .name("triggerbot").description("Attack automatically when Current Aim is inside hitbox.").defaultValue(true).build());
+    private final Setting<Set<EntityType<?>>> entities = sgFilter.add(new EntityTypeListSetting.Builder()
+            .name("entities")
+            .description("Entities to aim at.")
+            .onlyAttackable()
+            .defaultValue(EntityTypes.PLAYER)
+            .build()
+    );
+    private final Setting<Double> range = sgFilter.add(new DoubleSetting.Builder()
+            .name("range")
+            .description("The maximum range the entity can be to aim at it.")
+            .defaultValue(4.5)
+            .min(0)
+            .sliderMax(6)
+            .build()
+    );
+    private final Setting<EntityAgeTest> passiveMobAgeFilter = sgFilter.add(new EnumSetting.Builder<EntityAgeTest>()
+            .name("passive-mob-age-filter")
+            .description("Determines the age of passive mobs to target (animals, villagers).")
+            .defaultValue(EntityAgeTest.Adult)
+            .build()
+    );
+    private final Setting<EntityAgeTest> hostileMobAgeFilter = sgFilter.add(new EnumSetting.Builder<EntityAgeTest>()
+            .name("hostile-mob-age-filter")
+            .description("Determines the age of hostile mobs to target (zombies, piglins, hoglins, zoglins).")
+            .defaultValue(EntityAgeTest.Both)
+            .build()
+    );
+    private final Setting<Boolean> ignoreNamed = sgFilter.add(new BoolSetting.Builder()
+            .name("ignore-named")
+            .description("Whether or not to aim at mobs with a name.")
+            .defaultValue(false)
+            .build()
+    );
+    private final Setting<Boolean> ignorePassive = sgFilter.add(new BoolSetting.Builder()
+            .name("ignore-passive")
+            .description("Will only aim at sometimes passive mobs if they are targeting you.")
+            .defaultValue(true)
+            .build()
+    );
+    private final Setting<Boolean> ignoreTamed = sgFilter.add(new BoolSetting.Builder()
+            .name("ignore-tamed")
+            .description("Will avoid aiming at mobs you tamed.")
+            .defaultValue(false)
+            .build()
+    );
+    private final Setting<Boolean> ignoreCreative = sgFilter.add(new BoolSetting.Builder()
+            .name("ignore-creative")
+            .description("Will avoid aiming at players in creative mode.")
+            .defaultValue(true)
+            .build()
+    );
+    private final Setting<Boolean> ignoreFriends = sgFilter.add(new BoolSetting.Builder()
+            .name("ignore-friends")
+            .description("Will avoid aiming at players on your friends list.")
+            .defaultValue(true)
+            .build()
+    );
+    private final Setting<Boolean> ignoreShield = sgFilter.add(new BoolSetting.Builder()
+            .name("ignore-shield")
+            .description("Will avoid aiming at players who are using a shield.")
+            .defaultValue(false)
+            .build()
+    );
+    private final Setting<Boolean> useFovRange = sgFilter.add(new BoolSetting.Builder()
+            .name("use-fov-range")
+            .description("Restrict aiming to entities within the specified FOV.")
+            .defaultValue(true)
+            .build()
+    );
+    private final Setting<Double> fovRange = sgFilter.add(new DoubleSetting.Builder()
+            .name("fov-range")
+            .description("Maximum Field of View (FOV) range for targeting entities.")
+            .sliderRange(0, 180)
+            .defaultValue(90)
+            .visible(useFovRange::get)
+            .build()
+    );
+    private final Setting<Boolean> ignoreWalls = sgFilter.add(new BoolSetting.Builder()
+            .name("ignore-walls")
+            .description("Allow aiming through walls.")
+            .defaultValue(false)
+            .build()
+    );
+    private final Setting<SortPriority> priority = sgFilter.add(new EnumSetting.Builder<SortPriority>()
+            .name("priority")
+            .description("Sorting method to prioritize targets within range.")
+            .defaultValue(SortPriority.ClosestAngle)
+            .build()
+    );
+    private final Setting<OperationMode> itemFilteringMode = sgFilter.add(new EnumSetting.Builder<OperationMode>()
+            .name("item-filtering-mode")
+            .description("Defines how held items control aimbot activation.")
+            .defaultValue(OperationMode.Blacklist)
+            .build()
+    );
+    private final Setting<List<Item>> itemBlacklist = sgFilter.add(new ItemListSetting.Builder()
+            .name("item-blacklist")
+            .description("Aimbot will NOT activate when holding these items.")
+            .defaultValue(Items.COBWEB)
+            .visible(() -> itemFilteringMode.get() == OperationMode.Blacklist)
+            .build()
+    );
+    private final Setting<List<Item>> itemWhitelist = sgFilter.add(new ItemListSetting.Builder()
+            .name("item-whitelist")
+            .description("Aimbot only activates when holding one of these items.")
+            .defaultValue(Items.BOW, Items.CROSSBOW, Items.TRIDENT)
+            .visible(() -> itemFilteringMode.get() == OperationMode.Whitelist)
+            .build()
+    );
 
-    // ==========================================================
-    // СОСТОЯНИЕ (STATE)
-    // ==========================================================
-    private LivingEntity target = null;
-    private final Random random = new Random();
+    public final Setting<Double> targetMovementPrediction = sgAim.add(new DoubleSetting.Builder()
+            .name("target-movement-prediction")
+            .description("Amount to predict the target's movement when aiming.")
+            .min(0)
+            .sliderMax(20)
+            .defaultValue(0)
+            .build()
+    );
+    private final Setting<AimAxes> aimAxes = sgAim.add(new EnumSetting.Builder<AimAxes>()
+            .name("aim-axes")
+            .description("Which rotational axes to adjust when aiming.")
+            .defaultValue(AimAxes.Both)
+            .build()
+    );
+    private final Setting<Target> bodyTarget = sgAim.add(new EnumSetting.Builder<Target>()
+            .name("aim-target")
+            .description("Part of the target entity's body to aim at.")
+            .defaultValue(Target.Head)
+            .build()
+    );
+    private final Setting<Boolean> instantYaw = sgAim.add(new BoolSetting.Builder()
+            .name("instant-yaw")
+            .description("Aim horizontally (yaw) at the target entity instantly.")
+            .defaultValue(false)
+            .build()
+    );
+    private final Setting<Boolean> instantPitch = sgAim.add(new BoolSetting.Builder()
+            .name("instant-pitch")
+            .description("Aim vertically (pitch) at the target entity instantly.")
+            .defaultValue(false)
+            .build()
+    );
+    private final Setting<Boolean> syncYawWithCooldown = sgAim.add(new BoolSetting.Builder()
+            .name("sync-yaw-with-cooldown")
+            .description("Synchronize yaw aim speed with attack cooldown progress.")
+            .defaultValue(false)
+            .visible(() -> !instantYaw.get())
+            .build()
+    );
+    private final Setting<Boolean> syncPitchWithCooldown = sgAim.add(new BoolSetting.Builder()
+            .name("sync-pitch-with-cooldown")
+            .description("Synchronize pitch aim speed with attack cooldown progress.")
+            .defaultValue(false)
+            .visible(() -> !instantPitch.get())
+            .build()
+    );
+    private final Setting<Double> speedYaw = sgAim.add(new DoubleSetting.Builder()
+            .name("speed-yaw")
+            .description("Speed at which to adjust horizontal (yaw) aim.")
+            .min(0)
+            .defaultValue(1)
+            .sliderRange(0.1, 10)
+            .visible(() -> !instantYaw.get())
+            .build()
+    );
+    private final Setting<Double> speedPitch = sgAim.add(new DoubleSetting.Builder()
+            .name("speed-pitch")
+            .description("Speed at which to adjust vertical (pitch) aim.")
+            .min(0)
+            .defaultValue(1)
+            .sliderRange(0.1, 10)
+            .visible(() -> !instantPitch.get())
+            .build()
+    );
 
-    // Уровни контроллера
-    private enum RotationState { TRACKING, STABILIZING, ATTACKING, CORRECTING, RECOVERING }
-    private RotationState currentState = RotationState.TRACKING;
-    
-    // Multipoint память
-    private static class Multipoint {
-        Vec3 offset;
-        double weight;
-        long lastUsed;
-        Multipoint(Vec3 offset, double weight) { this.offset = offset; this.weight = weight; this.lastUsed = 0; }
-    }
-    private final List<Multipoint> availablePoints = new ArrayList<>();
-    private Multipoint currentMultipoint;
-    private final LinkedList<Vec3> pointHistory = new LinkedList<>();
-    
-    // Perception (История цели)
-    private final LinkedList<Vec3> targetPosHistory = new LinkedList<>();
-    
-    // Motor Control & Correction
-    private float currentYaw = 0;
-    private float currentPitch = 0;
-    private float currentYawSpeed = 0;
-    private float currentPitchSpeed = 0;
-    private float yawAccel = 0;
-    private float pitchAccel = 0;
-    private float aimError = 0;
-    
-    // Attention & Hold Time
-    private long lastSwitchTime = 0;
-    private long currentHoldTime = 0;
-    private float attentionStability = 1.0f;
-    
-    // GCD (Имитация коррекции)
-    private final float gcd = 0.15f;
+    private final List<AimTrajectory> trajectories = new ArrayList<>();
 
     public ZAimbot() {
-        super(Meteorist.CATEGORY, "z-aimbot", "Neuro Rotation: Stateful human-like aim controller.");
+        super(Meteorist.CATEGORY, "z-aimbot", "Smart aimbot that takes many settings into account when targeting.");
     }
 
     @Override
-    public void onActivate() {
-        target = null;
-        currentState = RotationState.TRACKING;
-        pointHistory.clear();
-        targetPosHistory.clear();
-        if (mc.player != null) {
-            currentYaw = mc.player.getYRot();
-            currentPitch = mc.player.getXRot();
+    public CompoundTag toTag() {
+        CompoundTag tag = super.toTag();
+
+        ListTag list = new ListTag();
+        for (AimTrajectory trajectory : trajectories) {
+            CompoundTag tTag = new CompoundTag();
+            tTag.put("trajectory", trajectory.toTag());
+
+            list.add(tTag);
         }
+
+        tag.put("trajectories", list);
+        return tag;
     }
 
-    // ==========================================================
-    // 10. PIPELINE ВЫЧИСЛЕНИЙ (Tick)
-    // ==========================================================
+    @Override
+    public Module fromTag(CompoundTag tag) {
+        super.fromTag(tag);
+
+        trajectories.clear();
+        ListTag list = tag.getListOrEmpty("trajectories");
+        for (Tag tagII : list) {
+            CompoundTag tagI = (CompoundTag) tagII;
+
+            AimTrajectory trajectory = new AimTrajectory();
+            CompoundTag trajectoryTag = (CompoundTag) tagI.get("trajectory");
+
+            if (trajectoryTag != null) trajectory.fromTag(trajectoryTag);
+
+            trajectories.add(trajectory);
+        }
+
+        return this;
+    }
+
+    @Override
+    public WWidget getWidget(GuiTheme theme) {
+        WVerticalList list = theme.verticalList();
+        fillWidget(theme, list);
+        return list;
+    }
+
+    private void fillWidget(GuiTheme theme, WVerticalList list) {
+        list.clear();
+
+        for (AimTrajectory trajectory : trajectories) {
+            list.add(theme.settings(trajectory.settings)).expandX();
+
+            WContainer controls = list.add(theme.horizontalList()).widget();
+
+            if (trajectories.size() > 1) {
+                WContainer moveContainer = controls.add(theme.horizontalList()).expandX().widget();
+                int index = trajectories.indexOf(trajectory);
+
+                if (index > 0) {
+                    WButton moveUp = moveContainer.add(theme.button(Meteorist.ARROW_UP)).expandX().widget();
+                    moveUp.tooltip = "Move trajectory up.";
+                    moveUp.action = () -> {
+                        trajectories.remove(index);
+                        trajectories.add(index - 1, trajectory);
+                        fillWidget(theme, list);
+                    };
+                }
+
+                if (index < trajectories.size() - 1) {
+                    WButton moveDown = moveContainer.add(theme.button(Meteorist.ARROW_DOWN)).expandX().widget();
+                    moveDown.tooltip = "Move trajectory down.";
+                    moveDown.action = () -> {
+                        trajectories.remove(index);
+                        trajectories.add(index + 1, trajectory);
+                        fillWidget(theme, list);
+                    };
+                }
+            }
+
+            WButton copy = controls.add(theme.button(COPY)).widget();
+            copy.tooltip = "Duplicate trajectory.";
+            copy.action = () -> {
+                trajectories.add(trajectories.indexOf(trajectory), trajectory.copy());
+                fillWidget(theme, list);
+            };
+
+            WMinus remove = controls.add(theme.minus()).widget();
+            remove.tooltip = "Remove trajectory.";
+            remove.action = () -> {
+                trajectories.remove(trajectory);
+                fillWidget(theme, list);
+            };
+        }
+
+        if (!trajectories.isEmpty()) list.add(theme.horizontalSeparator()).expandX();
+
+        WContainer controls = list.add(theme.horizontalList()).expandX().widget();
+
+        WButton add = controls.add(theme.button("Add Trajectory")).expandX().widget();
+        add.action = () -> {
+            trajectories.add(new AimTrajectory());
+            fillWidget(theme, list);
+        };
+
+        WButton removeAll = controls.add(theme.button("Remove All Trajectories")).expandX().widget();
+        removeAll.action = () -> {
+            trajectories.clear();
+            fillWidget(theme, list);
+        };
+
+        MeteoristConfigManager.configManager(theme, list, this);
+    }
+
     @EventHandler
-    private void onTick(TickEvent.Pre event) {
+    private void onRender3D(Render3DEvent event) {
         if (mc.player == null || mc.level == null) return;
 
-        // 1. Update target history
-        updateTarget();
-        if (target == null) {
-            currentState = RotationState.TRACKING;
-            return;
-        }
+        Entity target = TargetUtils.get(this::entityCheck, priority.get());
 
-        // 2. Estimate target movement (Perception)
-        updateTargetHistory();
+        Item heldItem = mc.player.getMainHandItem().getItem();
 
-        // 3. Generate/Select Multipoint (Intent)
-        updateMultipoint();
+        if (itemFilteringMode.get() == OperationMode.Blacklist
+                ? itemBlacklist.get().contains(heldItem)
+                : !itemWhitelist.get().contains(heldItem)) return;
 
-        // 4. Calculate predicted target point
-        Vec3 predictedPos = getPredictedTargetPos();
-        
-        // 5. Calculate desired yaw/pitch
-        Vec3 aimPos = predictedPos.add(currentMultipoint.offset);
-        float desiredYaw = (float) Rotations.getYaw(aimPos);
-        float desiredPitch = (float) Rotations.getPitch(target, Target.Head); // Базовая точка
-        // Корректировка Pitch под выбранный Multipoint
-        desiredPitch = calculatePitchToPoint(predictedPos, currentMultipoint.offset);
-
-        // 6. Measure Current Aim error
-        aimError = Math.abs(Mth.wrapDegrees(desiredYaw - currentYaw)) + Math.abs(desiredPitch - currentPitch);
-
-        // 7. Check Current Aim against hitbox
-        boolean inHitbox = isAimInHitbox();
-
-        // 8. Select rotation state
-        selectState(inHitbox, aimError);
-
-        // 9. Calculate adaptive speed and acceleration & 10. Apply motor model
-        applyHumanMotor(desiredYaw, desiredPitch, inHitbox);
-
-        // 11. Apply hitbox safety correction (если сильно вылетели)
-        if (!inHitbox && aimError > 15.0f) {
-            currentState = RotationState.CORRECTING;
-        }
-
-        // 12. Apply existing maxChange and smoothing
-        applyConstraints();
-
-        // 13. Apply GCD
-        applyGCD();
-
-        // 14. Validate final yaw/pitch
-        mc.player.setYRot(currentYaw);
-        mc.player.setXRot(currentPitch);
-
-        // 15. Allow or delay attack (Attack Timing)
-        if (triggerbotEnabled.get() && inHitbox && currentState != RotationState.CORRECTING) {
-            performAttack();
-        }
+        if (target == null) return;
+        aim(mc.player, target);
     }
 
-    // ==========================================================
-    // 1. ADAPTIVE MULTIPOINT
-    // ==========================================================
-    private void updateMultipoint() {
-        if (System.currentTimeMillis() - lastSwitchTime < currentHoldTime) return;
+    private boolean entityCheck(Entity entity) {
+        if (entity == mc.player || entity == mc.getCameraEntity()) return false;
+        if (!entity.isAlive()) return false;
+        if (entity instanceof LivingEntity livingEntity && livingEntity.isDeadOrDying()) return false;
+        if (!PlayerUtils.isWithin(entity, range.get())) return false;
+        if (!entities.get().contains(entity.getType())) return false;
+        if (ignoreNamed.get() && entity.hasCustomName()) return false;
 
-        // Генерируем точки, если пул исчерпан
-        if (availablePoints.isEmpty() || pointHistory.size() >= 12) {
-            generateMultipoints();
+        if (ignoreTamed.get()
+                && entity instanceof OwnableEntity ownable
+                && Objects.equals(ownable.getOwner(), mc.player)) {
+            return false;
         }
 
-        // Выбор точки с весом
-        Multipoint bestPoint = null;
-        double bestScore = -1;
-        
-        for (Multipoint p : availablePoints) {
-            if (pointHistory.contains(p.offset)) continue; // Не повторяем недавние
+        if (ignorePassive.get() && isPassive(entity)) return false;
 
-            double score = p.weight * random.nextDouble();
-            // Блокировка циклов A -> B -> A
-            if (pointHistory.size() >= 2 && pointHistory.getLast().equals(p.offset)) {
-                score *= 0.1;
+        if (entity instanceof Player player) {
+            if (ignoreCreative.get() && player.isCreative()) return false;
+            if (ignoreFriends.get() && !Friends.get().shouldAttack(player)) return false;
+            if (ignoreShield.get() && player.isBlocking()) return false;
+        }
+
+        if (entity instanceof LivingEntity livingEntity) {
+            // Hostile mobs with baby variants (zombies, piglins, hoglins, zoglins)
+            if (entity instanceof Zombie || entity instanceof Piglin
+                    || entity instanceof Hoglin || entity instanceof Zoglin) {
+                return hostileMobAgeFilter.get().test(livingEntity);
             }
-
-            if (score > bestScore) {
-                bestScore = score;
-                bestPoint = p;
+            // Passive mobs with baby variants (animals, villagers)
+            if (entity instanceof AgeableMob && (!(entity instanceof Frog || entity instanceof Parrot))) {
+                return passiveMobAgeFilter.get().test(livingEntity);
             }
         }
 
-        if (bestPoint != null) {
-            currentMultipoint = bestPoint;
-            pointHistory.add(bestPoint.offset);
-            if (pointHistory.size() > 16) pointHistory.removeFirst();
-            
-            lastSwitchTime = System.currentTimeMillis();
-            // 2. Attention & Hold Time (10-150ms)
-            currentHoldTime = 10 + random.nextInt(140);
-        }
+        if (useFovRange.get() && calculateFov(mc.player, entity) > fovRange.get()) return false;
+        return ignoreWalls.get() || PlayerUtils.canSeeEntity(entity);
     }
 
-    private void generateMultipoints() {
-        availablePoints.clear();
-        AABB box = target.getBoundingBox();
-        double h = box.getYsize();
-        double w = box.getXsize();
-
-        // Голова
-        availablePoints.add(new Multipoint(new Vec3(0, h * 0.9, 0), 1.0));
-        availablePoints.add(new Multipoint(new Vec3(w * 0.3, h * 0.9, 0), 0.7));
-        availablePoints.add(new Multipoint(new Vec3(-w * 0.3, h * 0.9, 0), 0.7));
-        // Корпус
-        availablePoints.add(new Multipoint(new Vec3(0, h * 0.6, 0), 1.2));
-        availablePoints.add(new Multipoint(new Vec3(w * 0.4, h * 0.6, 0), 0.8));
-        // Ноги
-        availablePoints.add(new Multipoint(new Vec3(0, h * 0.2, 0), 0.5));
+    private boolean isPassive(Entity entity) {
+        return switch (entity) {
+            case Enderman enderman -> !enderman.isCreepy();
+            case ZombifiedPiglin piglin -> !piglin.isAggressive();
+            case Wolf wolf -> !wolf.isAggressive();
+            default -> false;
+        };
     }
 
-    // ==========================================================
-    // 3. HUMAN MOTOR MODEL
-    // ==========================================================
-    private void applyHumanMotor(float desYaw, float desPitch, boolean inHitbox) {
-        float yawDiff = Mth.wrapDegrees(desYaw - currentYaw);
-        float pitchDiff = Mth.wrapDegrees(desPitch - currentPitch);
+    private void aim(LivingEntity player, Entity target) {
+        Vec3 predictedPos = target.position().add(target.getDeltaMovement().scale(targetMovementPrediction.get()));
+        float yaw = (float) Rotations.getYaw(predictedPos);
 
-        // Разделение Yaw и Pitch
-        float targetYawSpeed = baseYawSpeed.get().floatValue();
-        float targetPitchSpeed = basePitchSpeed.get().floatValue();
+        float pitch;
+        Item usedItem = mc.player.getMainHandItem().getItem();
+        AimTrajectory matchingTrajectory = trajectories.stream()
+                .filter(t -> t.items.get().contains(usedItem))
+                .findFirst()
+                .orElse(null);
 
-        // Адаптивная скорость (30-38 при атаке)
-        float maxChange = (currentState == RotationState.ATTACKING) ? maxChangeAttack.get().floatValue() : maxChangeNormal.get().floatValue();
-        
-        // Ускорение/замедление (Инерция)
-        currentYawSpeed += (targetYawSpeed - currentYawSpeed) * 0.2f;
-        currentPitchSpeed += (targetPitchSpeed - currentPitchSpeed) * 0.2f;
-
-        // Ограничение по maxChange
-        float stepYaw = Math.signum(yawDiff) * Math.min(Math.abs(yawDiff), Math.min(currentYawSpeed, maxChange));
-        float stepPitch = Math.signum(pitchDiff) * Math.min(Math.abs(pitchDiff), Math.min(currentPitchSpeed, maxChange));
-
-        // Ease-out (замедление при приближении)
-        if (Math.abs(yawDiff) < 5.0f) stepYaw *= 0.5f;
-        if (Math.abs(pitchDiff) < 5.0f) stepPitch *= 0.5f;
-
-        // Микрокоррекция (без рандома каждый тик)
-        if (inHitbox && aimError < 2.0f) {
-            stepYaw += (float)(Math.sin(System.currentTimeMillis() / 100.0) * 0.05);
-            stepPitch += (float)(Math.cos(System.currentTimeMillis() / 100.0) * 0.05);
-        }
-
-        currentYaw += stepYaw;
-        currentPitch += stepPitch;
-    }
-
-    // ==========================================================
-    // 4. CONSTRAINTS & GCD (Case "RW" Compatibility)
-    // ==========================================================
-    private void applyConstraints() {
-        // Плавный SmoothFactor (0.78 - 1.0) зависящий от стабильности
-        float smooth = baseSmoothFactor.get().floatValue() + (attentionStability * (1.0f - baseSmoothFactor.get().floatValue()));
-        
-        currentYaw = mc.player.getYRot() + (Mth.wrapDegrees(currentYaw - mc.player.getYRot()) * smooth);
-        currentPitch = mc.player.getXRot() + ((currentPitch - mc.player.getXRot()) * smooth);
-
-        // Clamp по Pitch
-        currentPitch = Mth.clamp(currentPitch, -90.0f, 90.0f);
-    }
-
-    private void applyGCD() {
-        // GCD коррекция (имитация шага мыши)
-        currentYaw = Math.round(currentYaw / gcd) * gcd;
-        currentPitch = Math.round(currentPitch / gcd) * gcd;
-    }
-
-    // ==========================================================
-    // 5. REACTION DELAY & 6. PREDICTIVE TRACKING
-    // ==========================================================
-    private Vec3 getPredictedTargetPos() {
-        if (targetPosHistory.size() < 2) return target.position();
-        
-        Vec3 oldest = targetPosHistory.getFirst();
-        Vec3 newest = targetPosHistory.getLast();
-        
-        // Ограниченный prediction
-        Vec3 velocity = newest.subtract(oldest).scale(0.3); // Ослабляем
-        Vec3 predicted = target.position().add(velocity);
-
-        // Плавное смешивание
-        return target.position().lerp(predicted, 0.4);
-    }
-
-    private void updateTargetHistory() {
-        targetPosHistory.add(target.position());
-        if (targetPosHistory.size() > 5) targetPosHistory.removeFirst();
-    }
-
-    // ==========================================================
-    // ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ
-    // ==========================================================
-    private boolean isAimInHitbox() {
-        Vec3 eye = mc.player.getEyePosition(1.0f);
-        Vec3 look = mc.player.getViewVector(1.0f);
-        Vec3 end = eye.add(look.scale(range.get()));
-        return target.getBoundingBox().clip(eye, end).isPresent();
-    }
-
-    private void selectState(boolean inHitbox, float error) {
-        if (inHitbox) {
-            if (mc.player.getAttackStrengthScale(0.5f) > 0.9f) currentState = RotationState.ATTACKING;
-            else currentState = RotationState.STABILIZING;
+        if (matchingTrajectory != null) {
+            pitch = calculatePitchWithTrajectory(player, target, matchingTrajectory);
         } else {
-            if (error > 20.0f) currentState = RotationState.CORRECTING;
-            else currentState = RotationState.TRACKING;
+            pitch = (float) Rotations.getPitch(target, bodyTarget.get());
+        }
+
+        float yawDifference = Mth.wrapDegrees(yaw - player.getYRot());
+        float pitchDifference = Mth.wrapDegrees(pitch - player.getXRot());
+
+        if (instantYaw.get()) {
+            if (aimAxes.get() == AimAxes.Both || aimAxes.get() == AimAxes.OnlyYaw) player.setYRot(yaw);
+        } else if (aimAxes.get() == AimAxes.Both || aimAxes.get() == AimAxes.OnlyYaw) {
+            float cooldownProgress = syncYawWithCooldown.get() ? mc.player.getAttackStrengthScale(0) : 1;
+            float yawSpeedFactor = speedYaw.get().floatValue() / 10;
+            player.setYRot(player.getYRot() + yawDifference * cooldownProgress * yawSpeedFactor);
+        }
+
+        if (instantPitch.get()) {
+            if (aimAxes.get() == AimAxes.Both || aimAxes.get() == AimAxes.OnlyPitch) player.setXRot(pitch);
+        } else if (aimAxes.get() == AimAxes.Both || aimAxes.get() == AimAxes.OnlyPitch) {
+            float cooldownProgress = syncPitchWithCooldown.get() ? mc.player.getAttackStrengthScale(0) : 1;
+            float pitchSpeedFactor = speedPitch.get().floatValue() / 10;
+            player.setXRot(player.getXRot() + pitchDifference * cooldownProgress * pitchSpeedFactor);
         }
     }
 
-    private float calculatePitchToPoint(Vec3 targetPos, Vec3 offset) {
-        Vec3 eye = mc.player.getEyePosition(1.0f);
-        Vec3 point = targetPos.add(offset);
-        double dx = point.x - eye.x;
-        double dy = point.y - eye.y;
-        double dz = point.z - eye.z;
-        double dist = Math.sqrt(dx * dx + dz * dz);
-        return (float) -Math.toDegrees(Math.atan2(dy, dist));
+    /// @see BowAimbot
+    private float calculatePitchWithTrajectory(LivingEntity player, Entity target, AimTrajectory traj) {
+        Vec3 playerEye = player.getEyePosition();
+        Vec3 targetPos = target.position().add(0, target.getBoundingBox().getYsize() / 2, 0);
+        double dx = targetPos.x - playerEye.x;
+        double dy = targetPos.y - playerEye.y;
+        double dz = targetPos.z - playerEye.z;
+        double hDist = Math.sqrt(dx * dx + dz * dz);
+        if (hDist == 0) return 0;
+
+        double g = 0.006 * traj.gravity.get();
+        double v = traj.velocityScale.get();
+
+        double vSq = v * v;
+        double sqrtPart = vSq * vSq - g * (g * hDist * hDist + 2 * dy * vSq);
+        if (sqrtPart < 0) return (float) Rotations.getPitch(target, bodyTarget.get());
+
+        double pitchRad = Math.atan((vSq - Math.sqrt(sqrtPart)) / (g * hDist));
+        return (float) -Math.toDegrees(pitchRad);
     }
 
-    private void performAttack() {
-        mc.gameMode.attack(mc.player, target);
-        mc.player.swing(InteractionHand.MAIN_HAND, mc.player.getItemInHand(InteractionHand.MAIN_HAND).getAttackAnimation(), false);
+    public enum OperationMode {
+        Blacklist,
+        Whitelist
     }
 
-    private void updateTarget() {
-        if (target != null && target.isAlive() && mc.player.distanceTo(target) <= range.get()) return;
-        target = null;
-        double bestDist = range.get() * range.get();
-        for (Player p : mc.level.players()) {
-            if (p == mc.player || !p.isAlive()) continue;
-            if (ignoreFriends.get() && !Friends.get().shouldAttack(p)) continue;
-            double dist = mc.player.distanceToSqr(p);
-            if (dist < bestDist && PlayerUtils.canSeeEntity(p)) {
-                bestDist = dist;
-                target = p;
-            }
-        }
+    public enum AimAxes {
+        Both,
+        OnlyYaw,
+        OnlyPitch
     }
 }
