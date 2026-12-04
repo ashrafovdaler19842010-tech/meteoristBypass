@@ -20,21 +20,19 @@ import zgoly.meteorist.Meteorist;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 import java.util.UUID;
 
 public class ZAutoSprint extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     private final SettingGroup sgEsp = settings.createGroup("ESP");
 
-    // === Auto-sprint (НЕ ТРОГАЕМ) ===
+    // === Auto-sprint ===
     private final Setting<Boolean> autoSprint = sgGeneral.add(new BoolSetting.Builder()
             .name("auto-sprint").description("Автоматический спринт.").defaultValue(true).build()
     );
     private final Setting<Boolean> wTap = sgGeneral.add(new BoolSetting.Builder()
-            .name("w-tap").description("Сброс спринта перед ударом.").defaultValue(true).build()
-    );
-    private final Setting<Integer> wTapMs = sgGeneral.add(new IntSetting.Builder()
-            .name("w-tap-ms").description("Задержка сброса спринта (в миллисекундах).").defaultValue(30).sliderRange(10, 100).visible(wTap::get).build()
+            .name("w-tap").description("Сброс спринта перед ударом (1-7мс).").defaultValue(true).build()
     );
 
     // === ESP ===
@@ -57,11 +55,12 @@ public class ZAutoSprint extends Module {
 
     // === State ===
     public static boolean wTapActive = false;
-    private long wTapEndTime = 0;
+    private long wTapEndTimeNs = 0;
     private LivingEntity pendingWTapTarget = null;
     private final List<UUID> espTargets = new ArrayList<>();
     private boolean lastPickPressed = false;
     private boolean lastUsePressed = false;
+    private final Random random = new Random();
 
     public ZAutoSprint() {
         super(Meteorist.CATEGORY, "z-auto-sprint", "Автоспринт, W-Tap и ESP.");
@@ -70,7 +69,7 @@ public class ZAutoSprint extends Module {
     @Override
     public void onActivate() {
         wTapActive = false;
-        wTapEndTime = 0;
+        wTapEndTimeNs = 0;
         pendingWTapTarget = null;
         lastPickPressed = false;
         lastUsePressed = false;
@@ -81,7 +80,7 @@ public class ZAutoSprint extends Module {
         mc.options.keySprint.setDown(false);
         if (mc.player != null) mc.player.setSprinting(false);
         wTapActive = false;
-        wTapEndTime = 0;
+        wTapEndTimeNs = 0;
         pendingWTapTarget = null;
         espTargets.clear();
     }
@@ -90,17 +89,20 @@ public class ZAutoSprint extends Module {
     private void onTick(TickEvent.Pre event) {
         if (mc.player == null || mc.level == null) return;
 
-        // ---- W-Tap ----
+        // ---- W-Tap Delay Logic ----
         if (wTapActive) {
-            if (System.currentTimeMillis() >= wTapEndTime) {
+            if (System.nanoTime() >= wTapEndTimeNs) {
                 if (pendingWTapTarget != null && mc.level.getEntity(pendingWTapTarget.getId()) != null) {
                     mc.gameMode.attack(mc.player, pendingWTapTarget);
                     mc.player.swing(InteractionHand.MAIN_HAND,
-                            mc.player.getItemInHand(InteractionHand.MAIN_HAND).getAttackAnimation(),
+                            mc.player.getMainHandItem().getAttackAnimation(),
                             false);
                 }
+                // Возвращаем спринт после удара
                 mc.options.keySprint.setDown(true);
-                mc.player.setSprinting(true);
+                if (mc.player.input.hasForwardImpulse()) {
+                    mc.player.setSprinting(true);
+                }
                 wTapActive = false;
                 pendingWTapTarget = null;
             }
@@ -142,29 +144,26 @@ public class ZAutoSprint extends Module {
             mc.options.keySprint.setDown(false);
             mc.player.setSprinting(false);
             wTapActive = true;
-            wTapEndTime = System.currentTimeMillis() + wTapMs.get();
+            // Задержка 1-7 мс для гарантированного сброса спринта
+            long delayMs = 1 + random.nextInt(7);
+            wTapEndTimeNs = System.nanoTime() + (delayMs * 1_000_000L);
             pendingWTapTarget = target;
         } else {
             mc.gameMode.attack(mc.player, target);
-            mc.player.swing(InteractionHand.MAIN_HAND,
-                    mc.player.getItemInHand(InteractionHand.MAIN_HAND).getAttackAnimation(),
-                    false);
+            mc.player.swing(InteractionHand.MAIN_HAND, mc.player.getMainHandItem().getAttackAnimation(), false);
         }
     }
 
     // ================= ESP RENDERING =================
-
     @EventHandler
     private void onRender3D(Render3DEvent event) {
         if (!espEnabled.get() || mc.player == null || mc.level == null) return;
 
-        // Локально помеченные цели
         for (UUID uuid : new ArrayList<>(espTargets)) {
             Player p = mc.level.getPlayerByUUID(uuid);
             if (p != null) renderESP(event, p, espColor.get());
         }
 
-        // Друзья
         for (Player p : mc.level.players()) {
             if (p == mc.player) continue;
             if (Friends.get().isFriend(p)) renderESP(event, p, friendEspColor.get());
@@ -180,33 +179,24 @@ public class ZAutoSprint extends Module {
         double headY = y + height + 0.5;
 
         switch (espMode.get()) {
-            case Cube -> {
-                event.renderer.box(
-                        new AABB(x - s, headY - s, z - s, x + s, headY + s, z + s),
-                        color, color, ShapeMode.Both, 0
-                );
-            }
+            case Cube -> event.renderer.box(new AABB(x - s, headY - s, z - s, x + s, headY + s, z + s), color, color, ShapeMode.Both, 0);
             case Diamond -> {
-                // Прямоугольный ромб: шире по X, уже по Z. Только линии.
-                double w = s * 1.5;    // X — шире
-                double d = s * 0.7;    // Z — уже
-                double h = s * 1.2;    // высота
+                double w = s * 1.5;
+                double d = s * 0.7;
+                double h = s * 1.2;
                 double topY = headY + h;
                 double botY = headY - h;
 
-                // Верхняя пирамида
                 event.renderer.line(x - w, headY, z - d, x, topY, z, color);
                 event.renderer.line(x + w, headY, z - d, x, topY, z, color);
                 event.renderer.line(x - w, headY, z + d, x, topY, z, color);
                 event.renderer.line(x + w, headY, z + d, x, topY, z, color);
 
-                // Нижняя пирамида
                 event.renderer.line(x - w, headY, z - d, x, botY, z, color);
                 event.renderer.line(x + w, headY, z - d, x, botY, z, color);
                 event.renderer.line(x - w, headY, z + d, x, botY, z, color);
                 event.renderer.line(x + w, headY, z + d, x, botY, z, color);
 
-                // Среднее кольцо
                 event.renderer.line(x - w, headY, z - d, x + w, headY, z - d, color);
                 event.renderer.line(x + w, headY, z - d, x + w, headY, z + d, color);
                 event.renderer.line(x + w, headY, z + d, x - w, headY, z + d, color);
